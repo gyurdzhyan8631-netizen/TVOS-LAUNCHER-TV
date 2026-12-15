@@ -1,4 +1,4 @@
-# Launcher — Premium (`v3.2.5`)
+# Launcher — Premium (`v3.5.4`)
 
 
 
