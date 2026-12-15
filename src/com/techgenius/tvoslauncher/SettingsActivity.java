@@ -1,0 +1,5798 @@
+package com.techgenius.tvoslauncher;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Shader;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Couch-TV style "Home settings" screen (matching docs/screens/home-settings.jpg):
+ * - Blurred scene backdrop with dark glass tint
+ * - Left sidebar ("Home settings") with icon pills:
+ *   Language, Location, Weather, Look and scenes, Apps, People, Quick buttons, About
+ * - Right main pane with section header, rounded glass rows, scene thumbnails,
+ *   green circular checkboxes, in-place hold-OK scene reordering, and bottom hint bar.
+ */
+public class SettingsActivity extends Activity {
+
+    static final String ROOT = "root",
+            LANGUAGE = "Language",
+            LOCATION = "Location",
+            WEATHER = "Weather",
+            LOOK_SCENES = "Look and scenes",
+            APPS = "Apps",
+            PROFILES = "Profiles",
+            CONTROL_PANEL = "Control Panel",
+            BUTTON_MAPPER = "Button mapper",
+            QUICK = "Quick buttons",
+            ADVANCED = "Advanced",
+            UPDATES = "Updates",
+            ABOUT = "About",
+            SHELF = "Top Shelf",
+            PRESENT = "Presentation",
+            INPUTS = "Inputs",
+            WATCHING = "Continue Watching",
+            HOME = "Home",
+            PERMS = "Permissions";
+
+    private static final String[][] SIDEBAR_SECTIONS = {
+        {LOOK_SCENES, "scene"},
+        {WEATHER, "cloud"},
+        {APPS, "apps"},
+        {CONTROL_PANEL, "sliders"},
+        {LANGUAGE, "globe"},
+        {UPDATES, "settings"}
+    };
+
+    private TextView sideTitleView;
+    private LinearLayout sideList;
+    private TextView mainHeadView;
+    private ScrollView scroller;
+    private LinearLayout list;
+    private TextView msgView;
+    private TextView hintView;
+
+    private final List<Runnable> refreshers = new ArrayList<>();
+    private static final Map<String, Bitmap> SCENE_THUMB_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ExecutorService THUMB_EXEC =
+            java.util.concurrent.Executors.newFixedThreadPool(2);
+    private static volatile Bitmap sCachedBackdropBmp = null;
+    private static volatile String sCachedBackdropKey = null;
+    private static volatile Bitmap sPlaceholderThumb = null;
+    private final Map<String, View> sideRowViews = new HashMap<>();
+    private final Map<String, ImageView> sideIcons = new HashMap<>();
+    private final Map<String, GradientDrawable> sideIconBgs = new HashMap<>();
+    private final Map<String, TextView> sideLabels = new HashMap<>();
+    private final Map<String, GradientDrawable> sidePillBgs = new HashMap<>();
+    private final Map<String, Integer> sideRowStates = new HashMap<>();
+    private boolean pendingSidebarRebuildScheduled = false;
+    private final Runnable pendingSidebarRebuild = () -> {
+        pendingSidebarRebuildScheduled = false;
+        if (!isFinishing()) {
+            rebuildMainRows();
+        }
+    };
+
+    private String currentSection = LOOK_SCENES;
+    private boolean inRows = false;
+    private boolean rebuilding = false;
+    private String liftedSceneId = null;
+    private boolean showingHiddenApps = false;
+    private String activeSubMenu = null;
+    private final List<String> subMenuStack = new ArrayList<>();
+    private final List<Integer> subMenuParentFocusIdx = new ArrayList<>();
+
+    // Cached state for async right-side CleanYourTV sub-menus
+    private static final int CYT_PAGE_SIZE = 40;
+    private Bitmap cachedCheckWhite = null;
+    private Bitmap cachedCheckDark = null;
+    private boolean cytAutoContinueToDebloat = false;
+    private String cytModelFilterQuery = "";
+    private int cytAllModelsPage = 0;
+    private List<CleanYourTv.ModelMatch> cytScannedMatches = null;
+    private int cytScannedCount = 0;
+    private boolean cytScanningApps = false;
+    private List<CleanYourTv.DebloatItem> cytChecklistItems = null;
+    private String cytChecklistSlug = "";
+    private boolean cytChecklistLoading = false;
+    private boolean cytChecklistIsGoogleTv = false;
+    private boolean cytChecklistWifiOwnedBySetupwraith = false;
+    private Set<String> cytCachedInstalledPkgs = new HashSet<>();
+    private Set<String> cytCachedEnabledPkgs = new HashSet<>();
+    private boolean cytLaunchersSyncedAdb = false;
+    private List<CleanYourTv.DebloatItem> cytManualItems = null;
+    private boolean cytManualLoading = false;
+    private String cytManualFilterQuery = "";
+    private int cytManualPage = 0;
+
+    private String resolvePageExtra(String pg) {
+        if (pg == null || pg.isEmpty()) return LOOK_SCENES;
+        if (INPUTS.equals(pg) || "cp".equalsIgnoreCase(pg) || "control_panel".equalsIgnoreCase(pg)) {
+            return CONTROL_PANEL;
+        } else if (LOCATION.equals(pg) || WEATHER.equals(pg) || "weather".equalsIgnoreCase(pg)) {
+            return WEATHER;
+        } else if (SHELF.equals(pg) || PRESENT.equals(pg) || WATCHING.equals(pg) || HOME.equals(pg) || PERMS.equals(pg) || "quick".equalsIgnoreCase(pg)) {
+            return QUICK;
+        } else if ("look".equalsIgnoreCase(pg) || "scenes".equalsIgnoreCase(pg)) {
+            return LOOK_SCENES;
+        } else if ("bm".equalsIgnoreCase(pg) || "button_mapper".equalsIgnoreCase(pg)) {
+            return BUTTON_MAPPER;
+        } else if ("advanced".equalsIgnoreCase(pg)) {
+            return ADVANCED;
+        } else if ("updates".equalsIgnoreCase(pg)) {
+            return UPDATES;
+        } else if ("about".equalsIgnoreCase(pg)) {
+            return ABOUT;
+        } else if ("apps".equalsIgnoreCase(pg)) {
+            return APPS;
+        } else if ("profiles".equalsIgnoreCase(pg) || "people".equalsIgnoreCase(pg)) {
+            return PROFILES;
+        } else if ("language".equalsIgnoreCase(pg)) {
+            return LANGUAGE;
+        }
+        return pg;
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        TiggoText.init(this);
+        Clicks.init(this);
+        String lang = getIntent().getStringExtra("lang");
+        if (lang != null && !lang.isEmpty()) {
+            I18n.setLang(this, lang);
+        }
+        String token = getIntent().getStringExtra("tmdb_token");
+        if (token != null && !token.trim().isEmpty()) {
+            Suggestions.prefs(this).edit().putString(Suggestions.K_TOKEN, token.trim()).apply();
+            Suggestions.changed(this);
+            Toast.makeText(this, tr("TMDB connected", "TMDB baДџlandД±"), Toast.LENGTH_SHORT).show();
+        }
+        String pg = getIntent().getStringExtra("page");
+        if (pg != null && !pg.isEmpty()) {
+            currentSection = resolvePageExtra(pg);
+        }
+        buildUi();
+        selectSection(currentSection, false, 0);
+        String sub = getIntent().getStringExtra("submenu");
+        if (sub != null && !sub.isEmpty()) {
+            openSubMenu(sub);
+        }
+        int scrollY = getIntent().getIntExtra("scroll_y", 0);
+        if (scrollY > 0 && scroller != null) {
+            scroller.postDelayed(() -> scroller.scrollTo(0, u(scrollY)), 200);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String lang = intent.getStringExtra("lang");
+        if (lang != null && !lang.isEmpty()) {
+            I18n.setLang(this, lang);
+            updateSidebarTranslations();
+        }
+        String pg = intent.getStringExtra("page");
+        if (pg != null && !pg.isEmpty()) {
+            activeSubMenu = null;
+            subMenuStack.clear();
+            subMenuParentFocusIdx.clear();
+            selectSection(resolvePageExtra(pg), false, 0);
+        }
+        String sub = intent.getStringExtra("submenu");
+        if (sub != null && !sub.isEmpty()) {
+            openSubMenu(sub);
+        }
+        int scrollY = intent.getIntExtra("scroll_y", 0);
+        if (scrollY > 0 && scroller != null) {
+            scroller.postDelayed(() -> scroller.scrollTo(0, u(scrollY)), 200);
+        }
+    }
+
+    private String tr(String en, String trStr) {
+        return I18n.s(this, en, trStr);
+    }
+
+    private int u(float dp) {
+        return Ui.px(this, dp);
+    }
+
+    private String sectionTitle(String sec) {
+        switch (sec) {
+            case LOOK_SCENES: return tr("Appearance and scenes", "GГ¶rГјnГјm ve sahneler");
+            case LOCATION:
+            case WEATHER: return tr("Weather and location", "Hava durumu ve konum");
+            case APPS: return tr("Apps", "Uygulamalar");
+            case PROFILES: return tr("People", "KiЕџiler");
+            case CONTROL_PANEL: return tr("Control Panel", "Denetim Paneli");
+            case BUTTON_MAPPER: return tr("Button mapper", "DГјДџme eЕџleyici");
+            case QUICK: return tr("Quick settings", "HД±zlД± ayarlar");
+            case LANGUAGE: return tr("Language", "Dil");
+            case ADVANCED: return tr("Advanced", "GeliЕџmiЕџ");
+            case UPDATES: return tr("Updates", "GГјncellemeler");
+            case ABOUT: return tr("About", "HakkД±nda");
+            default: return sec;
+        }
+    }
+
+    private void buildUi() {
+        getWindow().setBackgroundDrawable(null);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF0A080C);
+
+        // Blurred scene backdrop with baked dark scrim (single full-screen pass instead of 4 layers)
+        ImageView bgView = new ImageView(this);
+        bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bindSettingsBackdropAsync(bgView);
+        root.addView(bgView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Two-column grid: left sidebar (276dp) + gap (34dp) + right content (1f)
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        columns.setClipChildren(false);
+        columns.setClipToPadding(false);
+        columns.setPadding(u(44), u(28), u(48), u(22));
+        root.addView(columns, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ---------------- Left Sidebar (.set-side) ----------------
+        LinearLayout sideCol = new LinearLayout(this);
+        sideCol.setOrientation(LinearLayout.VERTICAL);
+        sideCol.setClipChildren(false);
+        sideCol.setClipToPadding(false);
+        LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(u(288), ViewGroup.LayoutParams.MATCH_PARENT);
+        sideLp.rightMargin = u(26);
+        columns.addView(sideCol, sideLp);
+
+        sideTitleView = new TextView(this);
+        sideTitleView.setText(tr("Home settings", "Ana ekran ayarlarД±"));
+        sideTitleView.setTextColor(Color.WHITE);
+        sideTitleView.setTypeface(Ui.font(this, "display"));
+        sideTitleView.setLetterSpacing(-0.022f);
+        Ui.textSize(sideTitleView, 19f);
+        sideTitleView.setSingleLine(true);
+        sideTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.leftMargin = u(16);
+        stLp.topMargin = u(10);
+        stLp.bottomMargin = u(16);
+        sideCol.addView(sideTitleView, stLp);
+
+        sideList = new LinearLayout(this);
+        sideList.setOrientation(LinearLayout.VERTICAL);
+        sideList.setClipChildren(false);
+        sideList.setClipToPadding(false);
+        sideList.setPadding(u(8), u(4), u(8), u(8));
+        sideCol.addView(sideList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        buildSidebarRows();
+
+        // On-screen Home / Back right under the title (a car screen has no remote)
+        LinearLayout navRow = new LinearLayout(this);
+        navRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView homeBtn = new TextView(this);
+        homeBtn.setText(TiggoText.t("Р”РѕРјРѕР№"));
+        TextView backBtn = new TextView(this);
+        backBtn.setText(TiggoText.t("РќР°Р·Р°Рґ"));
+        TextView[] navBtns = {homeBtn, backBtn};
+        for (int bi = 0; bi < 2; bi++) {
+            TextView btn = navBtns[bi];
+            btn.setTextColor(Color.WHITE);
+            btn.setTypeface(Ui.font(this, "semibold"));
+            Ui.textSize(btn, 15f);
+            btn.setGravity(Gravity.CENTER);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(u(12));
+            bg.setColor(bi == 0 ? 0x66278BFF : 0x33FFFFFF);
+            btn.setBackground(bg);
+            btn.setClickable(true);
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, u(40), 1f);
+            if (bi == 0) bl.rightMargin = u(6);
+            navRow.addView(btn, bl);
+        }
+        homeBtn.setOnClickListener(v -> finish());
+        backBtn.setOnClickListener(v -> onBackPressed());
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        navLp.leftMargin = u(8);
+        navLp.rightMargin = u(8);
+        navLp.bottomMargin = u(10);
+        sideCol.addView(navRow, 1, navLp);
+
+        // ---------------- Right Main Column (.set-main) ----------------
+        LinearLayout mainCol = new LinearLayout(this);
+        mainCol.setOrientation(LinearLayout.VERTICAL);
+        mainCol.setClipChildren(true);
+        mainCol.setClipToPadding(true);
+        columns.addView(mainCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        mainHeadView = new TextView(this);
+        mainHeadView.setTextColor(Color.WHITE);
+        mainHeadView.setTypeface(Ui.font(this, "display"));
+        mainHeadView.setLetterSpacing(-0.015f);
+        Ui.textSize(mainHeadView, 20f);
+        mainHeadView.setSingleLine(true);
+        LinearLayout.LayoutParams mhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mhLp.leftMargin = u(16);
+        mhLp.topMargin = u(14);
+        mhLp.bottomMargin = u(12);
+        mainCol.addView(mainHeadView, mhLp);
+
+        scroller = new ScrollView(this);
+        scroller.setVerticalScrollBarEnabled(false);
+        scroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroller.setClipChildren(true);
+        scroller.setClipToPadding(true);
+        scroller.setPadding(0, 0, 0, 0);
+
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setClipChildren(false);
+        list.setClipToPadding(false);
+        list.setPadding(u(18), u(8), u(18), u(28));
+        scroller.addView(list, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        mainCol.addView(scroller, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        msgView = new TextView(this);
+        msgView.setTextColor(0xFF8FD3FF);
+        msgView.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(msgView, 11.5f);
+        msgView.setSingleLine(true);
+        msgView.setVisibility(View.GONE);
+        GradientDrawable msgBg = new GradientDrawable();
+        msgBg.setCornerRadius(u(11));
+        msgBg.setColor(0xD8181A24);
+        msgBg.setStroke(Math.max(1, u(1)), 0x338FD3FF);
+        msgView.setBackground(msgBg);
+        msgView.setPadding(u(14), u(6), u(14), u(6));
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        msgLp.leftMargin = u(18);
+        msgLp.topMargin = u(6);
+        mainCol.addView(msgView, msgLp);
+
+        hintView = new TextView(this);
+        hintView.setTextColor(0xB8FFFFFF);
+        hintView.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(hintView, 10.5f);
+        hintView.setSingleLine(true);
+        GradientDrawable hintBg = new GradientDrawable();
+        hintBg.setCornerRadius(u(12));
+        hintBg.setColor(0xD916161F);
+        hintBg.setStroke(Math.max(1, u(1)), 0x26FFFFFF);
+        hintView.setBackground(hintBg);
+        hintView.setPadding(u(14), u(7), u(14), u(7));
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.leftMargin = u(18);
+        hintLp.topMargin = u(8);
+        mainCol.addView(hintView, hintLp);
+
+        setContentView(root);
+    }
+
+    /** Creates or reuses the soft blurred scene + dock glow backdrop behind Home settings without stalling the UI thread. */
+    private void bindSettingsBackdropAsync(final ImageView bgView) {
+        List<String> enabled = Scenes.getEnabledSceneIds(this);
+        final String sceneId = enabled.isEmpty() ? "night" : enabled.get(0);
+        final String key = sceneId + ":" + (Scenes.isCustomId(sceneId) ? "custom" : "asset");
+        Bitmap cached = sCachedBackdropBmp;
+        if (cached != null && !cached.isRecycled() && key.equals(sCachedBackdropKey)) {
+            bgView.setImageDrawable(new BitmapDrawable(getResources(), cached));
+            return;
+        }
+        if (cached != null && !cached.isRecycled()) {
+            bgView.setImageDrawable(new BitmapDrawable(getResources(), cached));
+        }
+        THUMB_EXEC.execute(() -> {
+            Bitmap blurred = buildSettingsBackdrop(sceneId);
+            if (blurred != null) {
+                sCachedBackdropBmp = blurred;
+                sCachedBackdropKey = key;
+                runOnUiThread(() -> {
+                    if (!isFinishing()) {
+                        bgView.setImageDrawable(new BitmapDrawable(getResources(), blurred));
+                    }
+                });
+            }
+        });
+    }
+
+    private static Bitmap buildSettingsBackdropStatic(android.content.Context ctx, String sceneId) {
+        try {
+            Scenes.Spec spec = Scenes.byId(sceneId);
+            Bitmap src = Scenes.CUSTOM_ID.equals(sceneId)
+                    ? CustomMedia.getCustomSceneWallpaper(ctx, 480, 270)
+                    : Scenes.loadAssetBitmap(ctx, spec.bgAsset, 480, 270);
+            if (src == null) return null;
+            int w = 240, h = 135;
+            Bitmap base = Bitmap.createScaledBitmap(src, w, h, true);
+            if (base != src) src.recycle();
+            Canvas c = new Canvas(base);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            // Subtle dock-like color dots along the bottom before blurring, as seen in home-settings.jpg
+            int[] dockCols = {0xFFE50914, 0xFF00C2B8, 0xFF0066E5, 0xFF8E3CF7, 0xFF00A8E1, 0xFFF5C518};
+            for (int i = 0; i < dockCols.length; i++) {
+                p.setColor(dockCols[i]);
+                p.setAlpha(110);
+                float cx = w * (0.20f + i * 0.11f);
+                c.drawCircle(cx, h * 0.88f, w * 0.035f, p);
+            }
+            Bitmap blurred = Ui.blur(base, w, h, 8, 3);
+            if (blurred != base) base.recycle();
+            if (blurred != null) {
+                new Canvas(blurred).drawColor(0xCC0A080C);
+            }
+            return blurred;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Bitmap buildSettingsBackdrop(String sceneId) {
+        return buildSettingsBackdropStatic(this, sceneId);
+    }
+
+    /** Pre-warms the Settings backdrop and scene/background thumbnails in the background so Settings opens in <16ms. */
+    public static void prewarmCache(final android.content.Context ctx) {
+        if (ctx == null) return;
+        THUMB_EXEC.execute(() -> {
+            try {
+                List<String> enabled = Scenes.getEnabledSceneIds(ctx);
+                String sceneId = enabled.isEmpty() ? "night" : enabled.get(0);
+                String key = sceneId + ":" + (Scenes.isCustomId(sceneId) ? "custom" : "asset");
+                if (sCachedBackdropBmp == null || sCachedBackdropBmp.isRecycled() || !key.equals(sCachedBackdropKey)) {
+                    Bitmap blurred = buildSettingsBackdropStatic(ctx, sceneId);
+                    if (blurred != null) {
+                        sCachedBackdropBmp = blurred;
+                        sCachedBackdropKey = key;
+                    }
+                }
+                int reqW = Ui.px(ctx, 46) * 2;
+                int reqH = Ui.px(ctx, 26) * 2;
+                for (Scenes.Spec spec : Scenes.ALL) {
+                    if (spec.bgAsset == null || spec.bgAsset.isEmpty()) continue;
+                    String tk = spec.bgAsset + ":" + reqW + "x" + reqH;
+                    if (!SCENE_THUMB_CACHE.containsKey(tk)) {
+                        Bitmap raw = Scenes.loadAssetBitmap(ctx, spec.bgAsset, reqW, reqH);
+                        if (raw != null) {
+                            Bitmap scaled = Bitmap.createScaledBitmap(raw, reqW, reqH, true);
+                            if (scaled != raw) raw.recycle();
+                            SCENE_THUMB_CACHE.put(tk, scaled);
+                        }
+                    }
+                }
+                for (int i = 0; i < Scenes.CLASSIC_PHOTOS.length; i++) {
+                    String assetPath = "backgrounds/" + Scenes.CLASSIC_PHOTOS[i][0];
+                    String tk = assetPath + ":" + reqW + "x" + reqH;
+                    if (!SCENE_THUMB_CACHE.containsKey(tk)) {
+                        Bitmap raw = Scenes.loadAssetBitmap(ctx, assetPath, reqW, reqH);
+                        if (raw != null) {
+                            Bitmap scaled = Bitmap.createScaledBitmap(raw, reqW, reqH, true);
+                            if (scaled != raw) raw.recycle();
+                            SCENE_THUMB_CACHE.put(tk, scaled);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void buildSidebarRows() {
+        sideList.removeAllViews();
+        sideRowViews.clear();
+        sideIcons.clear();
+        sideIconBgs.clear();
+        sideLabels.clear();
+        sidePillBgs.clear();
+        sideRowStates.clear();
+
+        int iconBoxSz = u(27);
+        final float iconRad = iconBoxSz * 0.26f; // Exact squircle corner ratio used by dock app icons
+
+        for (int i = 0; i < SIDEBAR_SECTIONS.length; i++) {
+            final String secKey = SIDEBAR_SECTIONS[i][0];
+            final String glyphName = SIDEBAR_SECTIONS[i][1];
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setFocusable(true);
+            row.setClickable(true);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            row.setMinimumHeight(u(35));
+            row.setPadding(u(7), u(4), u(14), u(4));
+
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(u(12));
+            pillBg.setColor(Color.TRANSPARENT);
+            row.setBackground(pillBg);
+
+            // Squircle icon container matching the dock app icon shape (.ssec i)
+            FrameLayout iconBox = new FrameLayout(this);
+            GradientDrawable iconBg = new GradientDrawable();
+            iconBg.setCornerRadius(iconRad);
+            iconBg.setColor(0x1AFFFFFF);
+            iconBox.setBackground(iconBg);
+
+            int iconGlyphSz = u(15);
+            ImageView iconIv = new ImageView(this);
+            iconIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iconIv.setImageBitmap(Glyphs.get(glyphName, iconGlyphSz, Color.WHITE));
+            iconBox.addView(iconIv, new FrameLayout.LayoutParams(iconGlyphSz, iconGlyphSz, Gravity.CENTER));
+
+            LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(iconBoxSz, iconBoxSz);
+            ibLp.rightMargin = u(11);
+            row.addView(iconBox, ibLp);
+
+            TextView label = new TextView(this);
+            label.setText(sectionTitle(secKey));
+            label.setTypeface(Ui.font(this, "semibold"));
+            Ui.textSize(label, 14.5f);
+            label.setTextColor(0xC2FFFFFF);
+            label.setSingleLine(true);
+            row.addView(label, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            row.setOnFocusChangeListener((v, has) -> {
+                if (rebuilding) return;
+                if (has) {
+                    inRows = false;
+                    liftedSceneId = null;
+                    boolean sectionChanged = !secKey.equals(currentSection) || showingHiddenApps || activeSubMenu != null;
+                    if (sectionChanged) {
+                        showingHiddenApps = false;
+                        activeSubMenu = null;
+                        subMenuStack.clear();
+                        subMenuParentFocusIdx.clear();
+                        currentSection = secKey;
+                        mainHeadView.setText(sectionTitle(currentSection));
+                        scheduleSidebarRebuild();
+                    }
+                    updateSidebarStyles();
+                    updateHintText(false);
+                } else {
+                    updateSidebarStyles();
+                }
+                v.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                        .setDuration(160).start();
+            });
+
+            row.setOnClickListener(v -> {
+                // Touch: a tap selects the section (focus-based switching only works with a remote)
+                if (rebuilding) return;
+                inRows = false;
+                liftedSceneId = null;
+                boolean changed = !secKey.equals(currentSection) || showingHiddenApps || activeSubMenu != null;
+                if (changed) {
+                    showingHiddenApps = false;
+                    activeSubMenu = null;
+                    subMenuStack.clear();
+                    subMenuParentFocusIdx.clear();
+                    currentSection = secKey;
+                    mainHeadView.setText(sectionTitle(currentSection));
+                    scheduleSidebarRebuild();
+                }
+                updateSidebarStyles();
+                updateHintText(false);
+            });
+
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = u(2);
+            sideList.addView(row, rlp);
+
+            sideRowViews.put(secKey, row);
+            sideIcons.put(secKey, iconIv);
+            sideIconBgs.put(secKey, iconBg);
+            sideLabels.put(secKey, label);
+            sidePillBgs.put(secKey, pillBg);
+        }
+    }
+
+    private void scheduleSidebarRebuild() {
+        if (sideList == null) {
+            rebuildMainRows();
+            return;
+        }
+        sideList.removeCallbacks(pendingSidebarRebuild);
+        pendingSidebarRebuildScheduled = true;
+        sideList.postDelayed(pendingSidebarRebuild, 32);
+    }
+
+    private void flushPendingSidebarRebuild() {
+        if (pendingSidebarRebuildScheduled) {
+            if (sideList != null) sideList.removeCallbacks(pendingSidebarRebuild);
+            pendingSidebarRebuildScheduled = false;
+            rebuildMainRows();
+        }
+    }
+
+    private void updateSidebarStyles() {
+        int iconGlyphSz = u(15);
+        for (String[] pair : SIDEBAR_SECTIONS) {
+            String key = pair[0];
+            String glyph = pair[1];
+            View row = sideRowViews.get(key);
+            if (row == null) continue;
+            boolean focused = row.isFocused();
+            boolean active = key.equals(currentSection);
+            int state = focused ? 2 : (active ? 1 : 0);
+            Integer prev = sideRowStates.get(key);
+            if (prev != null && prev == state) continue;
+            sideRowStates.put(key, state);
+
+            GradientDrawable pillBg = sidePillBgs.get(key);
+            GradientDrawable iconBg = sideIconBgs.get(key);
+            ImageView iconIv = sideIcons.get(key);
+            TextView label = sideLabels.get(key);
+
+            if (focused) {
+                pillBg.setColor(Color.WHITE);
+                iconBg.setColor(0x14000000);
+                iconIv.setImageBitmap(Glyphs.get(glyph, iconGlyphSz, 0xFF111114));
+                label.setTextColor(0xFF111114);
+            } else if (active) {
+                pillBg.setColor(0x22FFFFFF); // .ssec.on: rgba(255,255,255,0.13)
+                iconBg.setColor(0x1AFFFFFF);
+                iconIv.setImageBitmap(Glyphs.get(glyph, iconGlyphSz, Color.WHITE));
+                label.setTextColor(Color.WHITE);
+            } else {
+                pillBg.setColor(Color.TRANSPARENT);
+                iconBg.setColor(0x1AFFFFFF);
+                iconIv.setImageBitmap(Glyphs.get(glyph, iconGlyphSz, 0xD9FFFFFF));
+                label.setTextColor(0xC2FFFFFF);
+            }
+        }
+    }
+
+    private void updateSidebarTranslations() {
+        sideTitleView.setText(tr("Home settings", "Ana ekran ayarlarД±"));
+        for (String[] pair : SIDEBAR_SECTIONS) {
+            String key = pair[0];
+            TextView label = sideLabels.get(key);
+            if (label != null) label.setText(sectionTitle(key));
+        }
+    }
+
+    private void selectSection(String sec, boolean focusRightPane, int rowIdx) {
+        if (sideList != null) sideList.removeCallbacks(pendingSidebarRebuild);
+        pendingSidebarRebuildScheduled = false;
+        currentSection = sec;
+        inRows = focusRightPane;
+        rebuildMainRows();
+        updateSidebarStyles();
+        if (focusRightPane) {
+            focusRowAtIndex(rowIdx);
+        } else {
+            View sideRow = sideRowViews.get(sec);
+            if (sideRow != null) sideRow.requestFocus();
+        }
+    }
+
+    private void focusFirstRow() {
+        focusRowAtIndex(0);
+    }
+
+    private void focusRowAtIndex(int targetIdx) {
+        flushPendingSidebarRebuild();
+        View target = null;
+        int count = 0;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View child = list.getChildAt(i);
+            if (child.isFocusable()) {
+                if (target == null || count == targetIdx) {
+                    target = child;
+                }
+                count++;
+            }
+        }
+        if (target != null) {
+            inRows = true;
+            target.requestFocus();
+            updateSidebarStyles();
+        }
+    }
+
+    private void updateHintText(boolean movableRow) {
+        if (hintView == null) return;
+        if (liftedSceneId != null) {
+            hintView.setText(tr("Up and down to move, OK when done",
+                    "TaЕџД±mak iГ§in YukarД± ve AЕџaДџД±, bitince OK"));
+        } else if (!inRows) {
+            hintView.setText(tr("Up and down to browse, OK to change, Back to close",
+                    "Gezinmek iГ§in YukarД± ve AЕџaДџД±, deДџiЕџtirmek iГ§in OK, kapatmak iГ§in Geri"));
+        } else if (APPS.equals(currentSection) && showingHiddenApps) {
+            hintView.setText(tr("OK to open  В·  Hold OK to restore  В·  Back to go back",
+                    "AГ§mak iГ§in OK  В·  Geri yГјklemek iГ§in OK'e basД±lД± tutun  В·  DГ¶nmek iГ§in Geri"));
+        } else if (movableRow) {
+            hintView.setText(tr("OK to change, hold OK to move, Back to go back",
+                    "DeДџiЕџtirmek iГ§in OK, taЕџД±mak iГ§in OK'e basД±lД± tutun, dГ¶nmek iГ§in Geri"));
+        } else {
+            hintView.setText(tr("OK to change, Back to go back",
+                    "DeДџiЕџtirmek iГ§in OK, dГ¶nmek iГ§in Geri"));
+        }
+    }
+
+    private void showStatusMsg(String text) {
+        if (msgView == null) return;
+        if (text == null || text.isEmpty()) {
+            msgView.setVisibility(View.GONE);
+        } else {
+            msgView.setText(text);
+            msgView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private int getFocusedRowIndex() {
+        int count = 0;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View child = list.getChildAt(i);
+            if (child.isFocusable()) {
+                if (child.hasFocus() || child.isFocused()) return count;
+                count++;
+            }
+        }
+        return 0;
+    }
+
+    public void openSubMenu(String id) {
+        if (id == null || id.isEmpty()) return;
+        subMenuStack.add(activeSubMenu != null ? activeSubMenu : "");
+        subMenuParentFocusIdx.add(getFocusedRowIndex());
+        activeSubMenu = id;
+        inRows = true;
+        rebuildMainRows();
+        focusFirstRow();
+    }
+
+    public boolean closeSubMenu() {
+        if (showingHiddenApps) {
+            showingHiddenApps = false;
+            rebuildMainRows();
+            focusFirstRow();
+            return true;
+        }
+        if (activeSubMenu != null) {
+            String prev = "";
+            int parentIdx = 0;
+            if (!subMenuStack.isEmpty()) {
+                prev = subMenuStack.remove(subMenuStack.size() - 1);
+            }
+            if (!subMenuParentFocusIdx.isEmpty()) {
+                parentIdx = subMenuParentFocusIdx.remove(subMenuParentFocusIdx.size() - 1);
+            }
+            activeSubMenu = (prev == null || prev.isEmpty()) ? null : prev;
+            inRows = true;
+            rebuildMainRows();
+            focusRowAtIndex(parentIdx);
+            return true;
+        }
+        return false;
+    }
+
+    public void openDefaultHomeSubMenu() {
+        openSubMenu("default_home");
+    }
+
+    public void openSystemLaunchersSubMenu() {
+        openSubMenu("cyt_launchers");
+    }
+
+    public void openButtonKeySubMenu(int keyCode) {
+        openSubMenu("bm_key:" + keyCode);
+    }
+
+    private void rebuildMainRows() {
+        boolean wasInRows = inRows;
+        int prevFocusIdx = getFocusedRowIndex();
+        rebuilding = true;
+        if (sideList != null) {
+            sideList.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        }
+        list.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        list.removeAllViews();
+        refreshers.clear();
+        showStatusMsg(null);
+        mainHeadView.setText(sectionTitle(currentSection));
+
+        try {
+            if (activeSubMenu != null) {
+                renderSubMenu(activeSubMenu);
+            } else {
+                switch (currentSection) {
+                    case LANGUAGE:
+                        pageLanguage();
+                        break;
+                    case LOCATION:
+                    case WEATHER:
+                        pageWeather();
+                        break;
+                    case LOOK_SCENES:
+                        pageLookAndScenes();
+                        break;
+                    case APPS:
+                        pageApps();
+                        break;
+                    case PROFILES:
+                        pageProfiles();
+                        break;
+                    case CONTROL_PANEL:
+                        pageControlPanel();
+                        break;
+                    case BUTTON_MAPPER:
+                        pageButtonMapper();
+                        break;
+                    case QUICK:
+                        pageQuickAndHome();
+                        break;
+                    case ADVANCED:
+                        pageAdvanced();
+                        break;
+                    case UPDATES:
+                        pageUpdates();
+                        break;
+                    case ABOUT:
+                    default:
+                        pageAbout();
+                        break;
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("tvOSLauncher", "Settings section build error (" + currentSection + "): " + t);
+        }
+        list.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        if (sideList != null) {
+            sideList.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        }
+        rebuilding = false;
+        if (wasInRows) {
+            focusRowAtIndex(prevFocusIdx);
+        } else {
+            scroller.scrollTo(0, 0);
+        }
+        updateHintText(activeSubMenu == null && LOOK_SCENES.equals(currentSection));
+    }
+
+    // ================================================================ Section Pages
+
+    void pageLanguage() {
+        String cur = I18n.getLang(this);
+        for (int i = 0; i < I18n.LANGUAGES.length; i++) {
+            final int idx = i;
+            final String code = I18n.LANGUAGES[i][0];
+            final String title = I18n.LANGUAGES[i][1];
+            final String sub = I18n.LANGUAGES[i][2];
+            choiceRow(
+                    title,
+                    sub,
+                    code.equals(cur),
+                    () -> {
+                        I18n.setLang(this, code);
+                        updateSidebarTranslations();
+                        selectSection(LANGUAGE, true, idx);
+                    });
+        }
+        infoNote(tr("Changes the words on the home screen, date, weather and settings.",
+                "Ana ekrandaki, tarihteki, hava durumundaki ve ayarlardaki dili deДџiЕџtirir."));
+    }
+
+    void pageWeather() {
+        section(tr("WEATHER", "HAVA DURUMU"));
+        row(tr("Weather on the home screen", "Ana ekranda hava durumu"),
+                () -> Weather.enabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    Weather.prefs(this).edit().putBoolean(Weather.K_ENABLED, !Weather.enabled(this)).apply();
+                    Weather.changed(this);
+                });
+        row(tr("Temperature", "SД±caklД±k birimi"), () -> {
+            String u = Weather.prefs(this).getString(Weather.K_UNITS, "c");
+            return u.equals("f") ? "В°F (Fahrenheit)" : "В°C (Celsius)";
+        }, () -> {
+            String cur = Weather.prefs(this).getString(Weather.K_UNITS, "c");
+            String next = "f".equals(cur) ? "c" : "f";
+            Weather.prefs(this).edit().putString(Weather.K_UNITS, next).apply();
+            Weather.changed(this);
+        });
+        row(tr("Update every", "GГјncelleme sД±klД±ДџД±"),
+                () -> Weather.refreshMinutes(this) + tr(" minutes", " dakika"),
+                () -> {
+                    int cur = Weather.refreshMinutes(this);
+                    int next = cur == 15 ? 30 : cur == 30 ? 60 : 15;
+                    Weather.prefs(this).edit().putInt(Weather.K_REFRESH, next).apply();
+                });
+        row(tr("Weather source", "Hava durumu kaynaДџД±"),
+                () -> Weather.sourceName(Weather.source(this)),
+                () -> openSubMenu("weather_source"));
+        infoRow(tr("Weather from", "Hava durumu saДџlayД±cД±sД±"),
+                "Open-Meteo",
+                tr("Free forecast service, no account needed", "Гњcretsiz hava tahmini servisi, hesap gerekmez"));
+
+        section(tr("LOCATION", "KONUM"));
+        String city = Weather.place(this);
+        boolean isManual = Weather.manual(this);
+        infoRow(tr("Current place", "GeГ§erli konum"),
+                city.isEmpty() ? tr("Automatic (from internet)", "Otomatik (internetten)") : city,
+                isManual ? tr("Set manually", "Elle ayarlandД±") : tr("Detected automatically", "Otomatik algД±landД±"));
+
+        row(tr("Search for a city or townвЂ¦", "Ећehir veya ilГ§e araвЂ¦"),
+                () -> isManual ? city : "вЂє",
+                this::searchCity);
+
+        if (isManual) {
+            row(tr("Use automatic location", "Otomatik konumu kullan"), () -> "", () -> {
+                Weather.setPlace(this, null);
+                Weather.refresh(this, true, this::rebuildMainRows);
+                rebuildMainRows();
+                focusRowAtIndex(4);
+            });
+        }
+
+        infoNote(tr("Used for the weather on the home screen and local headlines.",
+                "Ana ekrandaki hava durumu ve yerel haberler iГ§in kullanД±lД±r."));
+    }
+
+    /**
+     * Exact Couch-TV "Look and scenes" layout (matching docs/screens/home-settings.jpg):
+     * - DOCK: Dock resize option (-50% to +50%, default 100%)
+     * - LOOK: Night scenes vs Classic
+     * - SCENES: Night, Golden hour, Waterline, Fog, Rainforest dawn (with 16:9 thumbnails & green circular checkmarks)
+     * - Each scene stays: 20 seconds
+     * - Clock: 12 hour / 24 hour
+     * - CLASSIC BACKGROUND: Couch-TV photos & ambient themes
+     */
+    void pageLookAndScenes() {
+        boolean scenesLook = Scenes.isScenesLook(this);
+
+        section(tr("LOOK", "GГ–RГњNГњM"));
+        choiceRow(
+                tr("Night scenes", "Gece sahneleri"),
+                tr("A big glass clock, scenes taking turns", "BГјyГјk cam saat, sД±rayla deДџiЕџen sahneler"),
+                scenesLook,
+                () -> {
+                    Scenes.setLook(this, Scenes.LOOK_SCENES);
+                    selectSection(LOOK_SCENES, true, 0);
+                });
+        choiceRow(
+                tr("Classic", "Klasik"),
+                tr("One photo and a grid of app banners", "Tek fotoДџraf ve uygulama afiЕџleri Д±zgarasД±"),
+                !scenesLook,
+                () -> {
+                    Scenes.setLook(this, Scenes.LOOK_CLASSIC);
+                    selectSection(LOOK_SCENES, true, 1);
+                });
+
+        section(tr("HOME SCREEN WIDGETS", "ANA EKRAN WIDGET'LARI"));
+        row(tr("Home screen widget settings", "Ana ekran widget ayarlarД±"),
+                () -> (HomeDashboard.isEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±")) + "  вЂє",
+                () -> openSubMenu("home_dashboard"));
+
+        if (scenesLook) {
+            section(tr("DOCK", "DOCK"));
+            row(tr("Dock size", "Dock boyutu"),
+                    () -> Scenes.dockScaleLabel(this),
+                    () -> openSubMenu("dock_size"));
+            row(tr("Icon size", "Simge boyutu"),
+                    () -> Scenes.iconScaleLabel(this),
+                    () -> openSubMenu("icon_size"));
+            row(tr("Show app names", "Uygulama adlarД±nД± gГ¶ster"),
+                    () -> Scenes.isDockNamesShown(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                    () -> {
+                        Scenes.setDockNamesShown(this, !Scenes.isDockNamesShown(this));
+                        refreshAll();
+                    });
+
+            section(tr("NIGHT SCENES CLOCK", "GECE SAHNELERД° SAATД°"));
+            row(tr("Clock", "Saat"),
+                    () -> Scenes.isClock24h(this) ? tr("24 hour", "24 saat") : tr("12 hour", "12 saat"),
+                    () -> {
+                        Scenes.setClock24h(this, !Scenes.isClock24h(this));
+                        refreshAll();
+                    });
+            row(tr("Clock font", "Saat yazД± tipi"),
+                    () -> Scenes.clockStyleLabel(this),
+                    () -> {
+                        Scenes.cycleClockStyle(this);
+                        refreshAll();
+                    });
+            row(tr("Default wallpaper clock alignment", "VarsayД±lan duvar kaДџД±dД± saat hizalamasД±"),
+                    () -> Scenes.defaultClockPosLabel(this),
+                    () -> {
+                        Scenes.cycleDefaultClockPos(this);
+                        refreshAll();
+                    });
+            boolean customSceneOn = CustomMedia.isCustomWallpaperEnabled(this, CustomMedia.SCOPE_SCENE);
+            if (customSceneOn || Scenes.isAnyCustomSceneEnabled(this)) {
+                row(tr("Custom wallpaper clock alignment", "Г–zel duvar kaДџД±dД± saat hizalamasД±"),
+                        () -> Scenes.customClockPosLabel(this),
+                        () -> {
+                            Scenes.cycleCustomClockPos(this);
+                            refreshAll();
+                        });
+            }
+            row(tr("Each scene stays", "Her sahne sГјresi"),
+                    () -> Scenes.getStaySeconds(this) + tr(" seconds", " saniye"),
+                    () -> {
+                        Scenes.cycleStaySeconds(this);
+                        refreshAll();
+                    });
+
+            section(tr("CUSTOM WALLPAPER", "Г–ZEL DUVAR KAДћIDI"));
+            row(tr("Custom wallpaper mode", "Г–zel duvar kaДџД±dД± modu"),
+                    () -> CustomMedia.isCustomWallpaperEnabled(this, CustomMedia.SCOPE_SCENE)
+                            ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                    () -> {
+                        boolean next = !CustomMedia.isCustomWallpaperEnabled(this, CustomMedia.SCOPE_SCENE);
+                        CustomMedia.setCustomWallpaperEnabled(this, CustomMedia.SCOPE_SCENE, next);
+                        rebuildMainRows();
+                    });
+            if (customSceneOn) {
+                row(tr("Custom wallpaper settingsвЂ¦", "Г–zel duvar kaДџД±dД± ayarlarД±вЂ¦"),
+                        () -> CustomMedia.getCustomWallpaperModeLabel(this, CustomMedia.SCOPE_SCENE),
+                        () -> openSubMenu("custom_wall:" + CustomMedia.SCOPE_SCENE));
+            } else {
+                section(tr("SCENES", "SAHNELER"));
+                List<String> order = Scenes.getSceneOrder(this);
+                for (int i = 0; i < order.size(); i++) {
+                    String id = order.get(i);
+                    if (Scenes.isCustomId(id)) continue;
+                    final int sceneIdx = i;
+                    Scenes.Spec spec = Scenes.byId(id);
+                    sceneCheckRow(spec, sceneIdx, order);
+                }
+            }
+        } else {
+            section(tr("CLASSIC CLOCK & WEATHER", "KLASД°K SAAT VE HAVA DURUMU"));
+            boolean bigClock = Scenes.isClassicBigClockEnabled(this);
+            row(tr("Big Clock (Night Scene style)", "BГјyГјk Saat (Gece Sahnesi stili)"),
+                    () -> bigClock ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                    () -> {
+                        Scenes.setClassicBigClockEnabled(this, !Scenes.isClassicBigClockEnabled(this));
+                        rebuildMainRows();
+                    });
+            if (bigClock) {
+                row(tr("Clock alignment", "Saat hizalamasД±"),
+                        () -> Scenes.classicClockPosLabel(this),
+                        () -> {
+                            Scenes.cycleClassicClockPos(this);
+                            refreshAll();
+                        });
+                row(tr("Clock", "Saat"),
+                        () -> Scenes.isClock24h(this) ? tr("24 hour", "24 saat") : tr("12 hour", "12 saat"),
+                        () -> {
+                            Scenes.setClock24h(this, !Scenes.isClock24h(this));
+                            refreshAll();
+                        });
+                row(tr("Clock font", "Saat yazД± tipi"),
+                        () -> Scenes.clockStyleLabel(this),
+                        () -> {
+                            Scenes.cycleClockStyle(this);
+                            refreshAll();
+                        });
+                row(tr("Top-right weather shortcut", "SaДџ Гјst hava durumu kД±sayolu"),
+                        () -> SceneHome.isWeatherShortcutEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                        () -> {
+                            SceneHome.setWeatherShortcutEnabled(this, !SceneHome.isWeatherShortcutEnabled(this));
+                            refreshAll();
+                        });
+            } else {
+                row(tr("Clock", "Saat"),
+                        () -> Scenes.isClock24h(this) ? tr("24 hour", "24 saat") : tr("12 hour", "12 saat"),
+                        () -> {
+                            Scenes.setClock24h(this, !Scenes.isClock24h(this));
+                            refreshAll();
+                        });
+            }
+
+            section(tr("CUSTOM WALLPAPER", "Г–ZEL DUVAR KAДћIDI"));
+            boolean customClassicOn = CustomMedia.isCustomWallpaperEnabled(this, CustomMedia.SCOPE_CLASSIC);
+            row(tr("Custom wallpaper mode", "Г–zel duvar kaДџД±dД± modu"),
+                    () -> CustomMedia.isCustomWallpaperEnabled(this, CustomMedia.SCOPE_CLASSIC)
+                            ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                    () -> {
+                        boolean next = !CustomMedia.isCustomWallpaperEnabled(this, CustomMedia.SCOPE_CLASSIC);
+                        CustomMedia.setCustomWallpaperEnabled(this, CustomMedia.SCOPE_CLASSIC, next);
+                        rebuildMainRows();
+                    });
+            if (customClassicOn) {
+                row(tr("Custom wallpaper settingsвЂ¦", "Г–zel duvar kaДџД±dД± ayarlarД±вЂ¦"),
+                        () -> CustomMedia.getCustomWallpaperModeLabel(this, CustomMedia.SCOPE_CLASSIC),
+                        () -> openSubMenu("custom_wall:" + CustomMedia.SCOPE_CLASSIC));
+            } else {
+                section(tr("CLASSIC BACKGROUND", "KLASД°K ARKA PLAN"));
+                String curWall = Profiles.homePrefs(this).getString("wallpaper", "photo:tessellated-pavement.jpg");
+                for (int i = 0; i < Scenes.CLASSIC_PHOTOS.length; i++) {
+                    final String photoFile = Scenes.CLASSIC_PHOTOS[i][0];
+                    final String wallKey = "photo:" + photoFile;
+                    final String label = I18n.s(this, Scenes.CLASSIC_PHOTOS[i][1], Scenes.CLASSIC_PHOTOS[i][2]);
+                    classicPhotoRow(label, "backgrounds/" + photoFile, wallKey.equals(curWall), () -> {
+                        Profiles.homePrefs(this).edit().putString("wallpaper", wallKey).apply();
+                        rebuildMainRows();
+                    });
+                }
+                row(tr("Ambient colour themesвЂ¦", "Ortam renk temalarД±вЂ¦"), () -> {
+                    String k = Profiles.homePrefs(this).getString("wallpaper", "photo:tessellated-pavement.jpg");
+                    int idx = Arrays.asList(MainActivity.WALL_KEYS).indexOf(k);
+                    return MainActivity.wallName(this, Math.max(0, idx));
+                }, () -> openSubMenu("ambient_themes"));
+            }
+        }
+    }
+
+    void pageApps() {
+        if (showingHiddenApps) {
+            pageHiddenApps();
+            return;
+        }
+        row(tr("Hidden apps", "Gizlenen uygulamalar"),
+                () -> {
+                    Set<String> hidden = Profiles.homePrefs(this).getStringSet(MainActivity.PREF_HIDDEN, Collections.emptySet());
+                    int count = hidden != null ? hidden.size() : 0;
+                    return (count > 0 ? count + "  " : "") + "вЂє";
+                },
+                () -> {
+                    showingHiddenApps = true;
+                    rebuildMainRows();
+                    focusFirstRow();
+                });
+        row(tr("Reset app order & unhide all", "Uygulama sД±rasД±nД± sД±fД±rla ve gizlenenleri gГ¶ster"),
+                () -> "",
+                () -> {
+                    Profiles.homePrefs(this).edit()
+                            .remove(MainActivity.PREF_ORDER)
+                            .remove(MainActivity.PREF_OTHER)
+                            .remove(MainActivity.PREF_HIDDEN)
+                            .apply();
+                    showStatusMsg(tr("App layout reset to default.", "Uygulama dГјzeni varsayД±lana sД±fД±rlandД±."));
+                });
+        row(tr("Show Continue Watching on Home", "Ana ekranda Д°zlemeye Devam Et'i gГ¶ster"),
+                () -> Profiles.homePrefs(this).getBoolean("cw_enabled", false) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean on = !Profiles.homePrefs(this).getBoolean("cw_enabled", false);
+                    Profiles.homePrefs(this).edit().putBoolean("cw_enabled", on).apply();
+                });
+        row(tr("Home screen weather shortcut", "Ana ekranda hava durumu kД±sayolu"),
+                () -> SceneHome.isWeatherShortcutEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !SceneHome.isWeatherShortcutEnabled(this);
+                    SceneHome.setWeatherShortcutEnabled(this, next);
+                    refreshAll();
+                });
+        row(tr("Clear Continue Watching history", "Д°zlemeye Devam Et geГ§miЕџini temizle"),
+                () -> "",
+                () -> {
+                    MediaWatchService.Store.clear(this);
+                    showStatusMsg(tr("Continue Watching cleared.", "Д°zlemeye Devam Et geГ§miЕџi temizlendi."));
+                });
+        row(tr("Manage system apps in TV settingsвЂ¦", "TV ayarlarД±nda uygulamalarД± yГ¶netвЂ¦"),
+                () -> "вЂє",
+                () -> Suggestions.start(this, new Intent(Settings.ACTION_APPLICATION_SETTINGS)));
+        infoNote(tr("Tip: Hold OK on any app on the home screen dock to move or hide it.",
+                "Д°pucu: Ana ekran dock'undaki herhangi bir uygulamayД± taЕџД±mak veya gizlemek iГ§in OK tuЕџuna basД±lД± tutun."));
+
+        // One section per streaming app with a continue-watching popup on its dock tile.
+        for (WatchCloud cloud : new WatchCloud[]{new NuvioCloud(this), new StremioCloud(this)}) {
+            section(cloud.name().toUpperCase(java.util.Locale.ROOT));
+            row(tr("Continue Watching on dock", "Dock'ta Д°zlemeye Devam Et"),
+                    () -> cloud.popupEnabled() ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                    () -> {
+                        cloud.setPopupEnabled(!cloud.popupEnabled());
+                        refreshAll();
+                    });
+            row(tr("Account", "Hesap"),
+                    () -> cloud.isSignedIn() ? tr("Signed in В· Sign out", "GiriЕџ yapД±ldД± В· Г‡Д±kД±Еџ yap")
+                            : tr("Not signed in", "GiriЕџ yapД±lmadД±"),
+                    () -> confirmWatchSignOut(cloud));
+        }
+    }
+
+    static final class HiddenAppItem {
+        String key;
+        String pkg;
+        String label;
+        android.graphics.drawable.Drawable icon;
+        Intent launch;
+    }
+
+    private List<HiddenAppItem> listHiddenAppItems() {
+        List<HiddenAppItem> out = new ArrayList<>();
+        try {
+            Set<String> hidden = Profiles.homePrefs(this).getStringSet(MainActivity.PREF_HIDDEN, Collections.emptySet());
+            if (hidden == null || hidden.isEmpty()) return out;
+            PackageManager pm = getPackageManager();
+            Set<String> seenPkgs = new HashSet<>();
+            collectHiddenResolved(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, hidden, seenPkgs, true, out);
+            collectHiddenResolved(pm, Intent.CATEGORY_LAUNCHER, hidden, seenPkgs, false, out);
+            if (hidden.contains(MainActivity.INPUTS_KEY)) {
+                HiddenAppItem it = new HiddenAppItem();
+                it.key = MainActivity.INPUTS_KEY;
+                it.pkg = getPackageName();
+                it.label = MainActivity.getCustomAppName(this, it.key, null, tr("Inputs", "GiriЕџler"));
+                it.icon = new BitmapDrawable(getResources(), Glyphs.get("input", u(22), Color.WHITE));
+                out.add(it);
+            }
+            if (hidden.contains(MainActivity.PRESENT_KEY)) {
+                HiddenAppItem it = new HiddenAppItem();
+                it.key = MainActivity.PRESENT_KEY;
+                it.pkg = getPackageName();
+                it.label = MainActivity.getCustomAppName(this, it.key, null, tr("Presentation", "Sunum"));
+                it.icon = new BitmapDrawable(getResources(), Glyphs.get("present", u(22), Color.WHITE));
+                it.launch = new Intent(this, com.techgenius.tvoslauncher.present.PresentationActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                out.add(it);
+            }
+            Collections.sort(out, (a, b) -> a.label.compareToIgnoreCase(b.label));
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private void collectHiddenResolved(PackageManager pm, String category, Set<String> hidden,
+                                       Set<String> seenPkgs, boolean leanback, List<HiddenAppItem> out) {
+        Intent q = new Intent(Intent.ACTION_MAIN).addCategory(category);
+        for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
+            if (ri == null || ri.activityInfo == null) continue;
+            ActivityInfo ai = ri.activityInfo;
+            if (ai.packageName.equals(getPackageName()) || seenPkgs.contains(ai.packageName)) continue;
+            seenPkgs.add(ai.packageName);
+            android.content.ComponentName cn = new android.content.ComponentName(ai.packageName, ai.name);
+            String key = cn.flattenToShortString();
+            if (!hidden.contains(key) && !hidden.contains(ai.packageName)) continue;
+            HiddenAppItem it = new HiddenAppItem();
+            it.key = key;
+            it.pkg = ai.packageName;
+            String defLabel = ri.loadLabel(pm).toString();
+            it.label = MainActivity.getCustomAppName(this, key, ai.packageName, defLabel);
+            it.icon = ri.loadIcon(pm);
+            Intent launch = new Intent(Intent.ACTION_MAIN)
+                    .setComponent(cn)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            if (leanback) launch.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+            it.launch = launch;
+            out.add(it);
+        }
+    }
+
+    private void pageHiddenApps() {
+        mainHeadView.setText(tr("Hidden apps", "Gizlenen uygulamalar"));
+        List<HiddenAppItem> hiddenList = listHiddenAppItems();
+        if (hiddenList.isEmpty()) {
+            row("в†ђ  " + tr("Back to Apps", "Uygulamalara dГ¶n"), () -> "", () -> {
+                showingHiddenApps = false;
+                rebuildMainRows();
+                focusFirstRow();
+            });
+            infoNote(tr("No hidden apps. Hold OK on any app on the home screen dock and choose Hide.",
+                    "Gizlenen uygulama yok. Ana ekran dock'undaki herhangi bir uygulamada OK tuЕџuna basД±lД± tutup Gizle'yi seГ§in."));
+            return;
+        }
+        for (int i = 0; i < hiddenList.size(); i++) {
+            final HiddenAppItem item = hiddenList.get(i);
+            hiddenAppRow(item);
+        }
+        infoNote(tr("OK to open  В·  Hold OK to restore",
+                "AГ§mak iГ§in OK  В·  Geri yГјklemek iГ§in OK'e basД±lД± tutun"));
+    }
+
+    private void hiddenAppRow(HiddenAppItem item) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int icSz = u(28);
+        ImageView iconIv = new ImageView(this);
+        iconIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if (item.icon != null) iconIv.setImageDrawable(item.icon);
+        final float icRad = u(6.5f);
+        iconIv.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), icRad);
+            }
+        });
+        iconIv.setClipToOutline(true);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(icSz, icSz);
+        icLp.rightMargin = u(12);
+        r.addView(iconIv, icLp);
+
+        TextView l = new TextView(this);
+        l.setText(item.label);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView v = new TextView(this);
+        v.setText(tr("Open", "AГ§"));
+        v.setTextColor(0x9EFFFFFF);
+        v.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(v, 13.5f);
+        v.setSingleLine(true);
+        r.addView(v);
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            v.setTextColor(has ? 0x99000000 : 0x9EFFFFFF);
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (MainActivity.INPUTS_KEY.equals(item.key)) {
+                ControlPanelOverlay.openInputs(this, null);
+                return;
+            }
+            if (item.launch != null && Suggestions.start(this, item.launch)) {
+                overridePendingTransition(R.anim.app_open_enter, R.anim.app_open_exit);
+                return;
+            }
+            if (item.pkg != null) {
+                Intent launch = getPackageManager().getLeanbackLaunchIntentForPackage(item.pkg);
+                if (launch == null) launch = getPackageManager().getLaunchIntentForPackage(item.pkg);
+                if (launch != null && Suggestions.start(this, launch)) {
+                    overridePendingTransition(R.anim.app_open_enter, R.anim.app_open_exit);
+                }
+            }
+        });
+
+        r.setOnLongClickListener(view -> {
+            Set<String> hidden = new HashSet<>(Profiles.homePrefs(this).getStringSet(MainActivity.PREF_HIDDEN, Collections.emptySet()));
+            Set<String> other = new HashSet<>(Profiles.homePrefs(this).getStringSet(MainActivity.PREF_OTHER, Collections.emptySet()));
+            if (item.key != null) {
+                hidden.remove(item.key);
+                other.remove(item.key);
+            }
+            if (item.pkg != null) {
+                hidden.remove(item.pkg);
+                other.remove(item.pkg);
+            }
+            Profiles.homePrefs(this).edit()
+                    .putStringSet(MainActivity.PREF_HIDDEN, hidden)
+                    .putStringSet(MainActivity.PREF_OTHER, other)
+                    .apply();
+            rebuildMainRows();
+            showStatusMsg(tr(item.label + " restored to Home Screen.", item.label + " Ana Ekran'a geri yГјklendi."));
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(42));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    void pageProfiles() {
+        section(tr("PEOPLE", "KД°ЕћД°LER"));
+        List<Profiles.Profile> ps = Profiles.list(this);
+        String curId = Profiles.current(this).id;
+        for (int i = 0; i < ps.size(); i++) {
+            final Profiles.Profile p = ps.get(i);
+            boolean isActive = p.id.equals(curId);
+            choiceRow(
+                    I18n.profileName(this, p.name),
+                    isActive ? tr("Watching now В· OK to switch or rename", "Ећu an izliyor В· DeДџiЕџtirmek veya yeniden adlandД±rmak iГ§in OK")
+                             : tr("OK to switch or edit", "GeГ§iЕџ yapmak veya dГјzenlemek iГ§in OK"),
+                    isActive,
+                    () -> openSubMenu("profile_actions:" + p.id));
+        }
+        if (Profiles.canAdd(this)) {
+            row(tr("Add a personвЂ¦", "KiЕџi ekleвЂ¦"), () -> "вЂє", this::promptAddPerson);
+        }
+        section(tr("OPTIONS", "SEГ‡ENEKLER"));
+        row(tr("Ask who is watching on wake", "TV aГ§Д±ldД±ДџД±nda kimin izlediДџini sor"),
+                () -> Profiles.askOnWake(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> Profiles.setAskOnWake(this, !Profiles.askOnWake(this)));
+        infoNote(tr("Each person keeps their own Keep Watching row and app order.",
+                "Her kiЕџi kendi Д°zlemeye Devam Et satД±rД±nД± ve uygulama dГјzenini korur."));
+    }
+
+    private void promptRenamePerson(Profiles.Profile p, int rowIdx) {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setText(I18n.profileName(this, p.name));
+        in.setSelection(in.getText().length());
+        int pad = u(14);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(in);
+        AlertDialog dlg = dialog(tr("Rename person", "KiЕџiyi yeniden adlandД±r"))
+                .setView(box)
+                .setPositiveButton(tr("Save", "Kaydet"), (d, w) -> {
+                    String n = in.getText().toString().trim();
+                    if (!n.isEmpty()) {
+                        p.name = n;
+                        Profiles.update(this, p);
+                        rebuildMainRows();
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    private void promptAddPerson() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint(tr("Name", "Ad"));
+        int pad = u(14);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(in);
+        AlertDialog dlg = dialog(tr("Add a person", "KiЕџi ekle"))
+                .setView(box)
+                .setPositiveButton(tr("Add", "Ekle"), (d, w) -> {
+                    String n = in.getText().toString().trim();
+                    if (!n.isEmpty()) {
+                        Profiles.add(this, n);
+                        selectSection(PROFILES, true, Profiles.list(this).size() - 1);
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    void pageControlPanel() {
+        section(tr("BACKGROUND MODE", "ARKA PLAN MODU"));
+        row(I18n.t(this, "cp_bg_mode"),
+                () -> ControlPanelOverlay.getBgModeLabel(this),
+                () -> {
+                    ControlPanelOverlay.cycleBgMode(this);
+                    refreshAll();
+                });
+        infoNote(tr("Tip: Blur can't be shown while a video is playing. Android can't blur live video (and DRM video can't be captured), so the video keeps playing behind the panel with a soft shade instead.",
+                "Д°pucu: Video oynatД±lД±rken bulanД±klД±k gГ¶sterilemez. Android canlД± videoyu bulanД±klaЕџtД±ramaz (DRM'li videolar da yakalanamaz), bu yГјzden video panelin arkasД±nda hafif bir gГ¶lgeyle oynamaya devam eder."));
+
+        section(tr("UNIVERSAL SHORTCUT ACTIONS", "EVRENSEL KISAYOL EYLEMLERД°"));
+        row(tr("Wi-Fi", "Wi-Fi"),
+                () -> ControlPanelOverlay.getActionSummary(this, ControlPanelOverlay.ACTION_WIFI),
+                () -> openSubMenu("cp_app:" + ControlPanelOverlay.ACTION_WIFI));
+        row(tr("Bluetooth", "Bluetooth"),
+                () -> ControlPanelOverlay.getActionSummary(this, ControlPanelOverlay.ACTION_BLUETOOTH),
+                () -> openSubMenu("cp_app:" + ControlPanelOverlay.ACTION_BLUETOOTH));
+        row(tr("Sound", "Ses"),
+                () -> ControlPanelOverlay.getActionSummary(this, ControlPanelOverlay.ACTION_SOUND),
+                () -> openSubMenu("cp_app:" + ControlPanelOverlay.ACTION_SOUND));
+        row(tr("Inputs (Control Panel & Dock)", "GiriЕџler (Denetim Paneli ve Dock)"),
+                () -> ControlPanelOverlay.getActionSummary(this, ControlPanelOverlay.ACTION_INPUTS),
+                () -> openSubMenu("cp_app:" + ControlPanelOverlay.ACTION_INPUTS));
+        row(tr("Ambient Mode", "Ortam Modu"),
+                () -> ControlPanelOverlay.getActionSummary(this, ControlPanelOverlay.ACTION_AMBIENT),
+                () -> openSubMenu("cp_app:" + ControlPanelOverlay.ACTION_AMBIENT));
+        if (ControlPanelOverlay.isAmbientLockScreenMode(this)) {
+            row(tr("Lock screen settingsвЂ¦", "Kilit ekranД± ayarlarД±вЂ¦"),
+                    () -> Scenes.lockClockPosLabel(this) + " В· " + Scenes.lockIdleLabel(this),
+                    () -> openSubMenu("lock_screen_settings"));
+        }
+
+        section(tr("CONTROL PANEL ITEMS (SHOW / HIDE)", "DENETД°M PANELД° Г–ДћELERД° (GГ–STER / GД°ZLE)"));
+        for (final String[] itemRow : ControlPanelOverlay.ALL_CP_ITEMS) {
+            final String itemKey = itemRow[0];
+            row(ControlPanelOverlay.getItemTitle(this, itemKey),
+                    () -> ControlPanelOverlay.isItemEnabled(this, itemKey) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                    () -> {
+                        boolean next = !ControlPanelOverlay.isItemEnabled(this, itemKey);
+                        ControlPanelOverlay.setItemEnabled(this, itemKey, next);
+                        refreshAll();
+                    });
+        }
+
+        section(tr("INPUTS APP ON DOCK", "DOCK ГњZERД°NDEKД° GД°RД°ЕћLER UYGULAMASI"));
+        row(tr("Show Inputs app on Dock", "Dock'ta GiriЕџler uygulamasД±nД± gГ¶ster"),
+                () -> Inputs.showCard(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !Inputs.showCard(this);
+                    Inputs.prefs(this).edit().putBoolean(Inputs.K_CARD, next).apply();
+                    refreshAll();
+                });
+
+        section(tr("RESET", "SIFIRLAMA"));
+        row(tr("Reset Control Panel actions to default", "Denetim Paneli eylemlerini varsayД±lana sД±fД±rla"),
+                () -> "",
+                () -> {
+                    ControlPanelOverlay.clearAllCustomActions(this);
+                    for (String[] itemRow : ControlPanelOverlay.ALL_CP_ITEMS) {
+                        ControlPanelOverlay.setItemEnabled(this, itemRow[0], true);
+                    }
+                    rebuildMainRows();
+                    showStatusMsg(tr("Control Panel actions and items reset to default.",
+                            "Denetim Paneli eylemleri ve Г¶Дџeleri varsayД±lana sД±fД±rlandД±."));
+                });
+
+        infoNote(tr("Each TV brand uses different package and activity names for Wi-Fi, Bluetooth, Sound, Inputs, and Ambient Mode. You can also choose Lock Screen for Ambient Mode (for TVs without built-in Ambient Mode) and toggle individual Control Panel items on or off.",
+                "Her TV markasД± Wi-Fi, Bluetooth, Ses, GiriЕџler ve Ortam Modu iГ§in farklД± paket ve etkinlik adlarД± kullanД±r. AyrД±ca Ortam Modu iГ§in Kilit EkranД±'nД± seГ§ebilir (yerleЕџik Ortam Modu olmayan TV'ler iГ§in) ve Denetim Paneli Г¶Дџelerini tek tek aГ§Д±p kapatabilirsiniz."));
+    }
+
+    void pageButtonMapper() {
+        section(tr("ACCESSIBILITY SERVICE", "ERД°ЕћД°LEBД°LД°RLД°K SERVД°SД°"));
+        row(tr("Button Mapper accessibility service", "DГјДџme EЕџleyici eriЕџilebilirlik servisi"),
+                () -> ButtonMapper.isServiceEnabled(this)
+                        ? tr("Active (works in all apps)", "Etkin (tГјm uygulamalarda Г§alД±ЕџД±r)")
+                        : tr("Enable in AccessibilityвЂ¦", "EriЕџilebilirlik'te etkinleЕџtirвЂ¦"),
+                () -> {
+                    Intent acc = Perms.accessibilityScreen(this);
+                    if (acc != null && Suggestions.start(this, acc)) {
+                        return;
+                    }
+                    dialog(tr("Accessibility Service", "EriЕџilebilirlik Servisi"))
+                            .setMessage(tr(
+                                    "This TV does not have a built-in Accessibility Settings screen. You can enable the Button Mapper & Control Panel service automatically via Local ADB.",
+                                    "Bu TV'de yerleЕџik bir EriЕџilebilirlik AyarlarД± ekranД± bulunmuyor. DГјДџme EЕџleyici ve Denetim Paneli servisini Yerel ADB Гјzerinden otomatik olarak etkinleЕџtirebilirsiniz."))
+                            .setPositiveButton(tr("Enable via ADB", "ADB ile EtkinleЕџtir"), (d, w) -> pairOrRepairAdb())
+                            .setNeutralButton(tr("TV Settings", "TV AyarlarД±"), (d, w) -> Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS)))
+                            .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                            .show();
+                });
+        row(tr("Fix Home button (Launch tvOS Launcher)", "Ana Ekran tuЕџu dГјzeltmesi (tvOS Launcher'Д± aГ§)"),
+                () -> ButtonMapper.isHomeFixEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !ButtonMapper.isHomeFixEnabled(this);
+                    ButtonMapper.setHomeFixEnabled(this, next);
+                    refreshAll();
+                    if (next && !ButtonMapper.isServiceEnabled(this)) {
+                        showStatusMsg(tr("Home button fix enabled вЂ” please also enable Accessibility service above so Home key can be intercepted.",
+                                "Ana Ekran tuЕџu dГјzeltmesi aГ§Д±ldД± вЂ” Г§alД±ЕџmasД± iГ§in yukarД±dan EriЕџilebilirlik servisini de etkinleЕџtirin."));
+                    } else {
+                        showStatusMsg(next
+                                ? tr("Home button fix enabled вЂ” pressing Home will launch tvOS Launcher.",
+                                     "Ana Ekran tuЕџu dГјzeltmesi etkinleЕџtirildi вЂ” Ana Ekran tuЕџu tvOS Launcher'Д± aГ§acak.")
+                                : tr("Home button fix disabled.",
+                                     "Ana Ekran tuЕџu dГјzeltmesi kapatД±ldД±."));
+                    }
+                });
+        row(tr("Long-press volume button fix", "Uzun basД±Еџ ses tuЕџu dГјzeltmesi"),
+                () -> ButtonMapper.isVolumeHoldFixEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !ButtonMapper.isVolumeHoldFixEnabled(this);
+                    ButtonMapper.setVolumeHoldFixEnabled(this, next);
+                    refreshAll();
+                    showStatusMsg(next
+                            ? tr("Long-press volume fix enabled (for TVs where holding volume stops repeating).",
+                                 "Uzun basД±Еџ ses tuЕџu dГјzeltmesi etkinleЕџtirildi.")
+                            : tr("Long-press volume fix disabled (using native TV volume).",
+                                 "Uzun basД±Еџ ses tuЕџu dГјzeltmesi kapatД±ldД± (varsayД±lan TV sesi kullanД±lД±yor)."));
+                });
+        row(tr("Volume button fix mode", "Ses tuЕџu dГјzeltme modu"),
+                () -> ButtonMapper.getVolumeHoldFixModeLabel(this),
+                this::showVolumeFixModeSelectorDialog);
+
+        section(tr("BUTTON REMAPPING", "DГњДћME YENД°DEN EЕћLEME"));
+        row(tr("Add new button to remap", "Yeniden eЕџlemek iГ§in yeni dГјДџme ekle"),
+                () -> "пј‹",
+                () -> ButtonMapper.showCaptureAndConfigureDialog(this, this::rebuildMainRows));
+
+        List<Integer> mappedKeys = ButtonMapper.getMappedKeys(this);
+        if (!mappedKeys.isEmpty()) {
+            section(tr("REMAPPED BUTTONS (1X / 2X / 3X TAP)", "EЕћLENMД°Ећ DГњДћMELER (1X / 2X / 3X BASIЕћ)"));
+            for (final int keyCode : mappedKeys) {
+                twoLineRow(ButtonMapper.keyLabel(this, keyCode),
+                        () -> ButtonMapper.keySummaryLabel(this, keyCode),
+                        () -> openButtonKeySubMenu(keyCode));
+            }
+            row(tr("Clear all remapped buttons", "TГјm eЕџlenmiЕџ dГјДџmeleri temizle"),
+                    () -> "",
+                    () -> {
+                        ButtonMapper.clearAll(this);
+                        rebuildMainRows();
+                        showStatusMsg(tr("All button mappings cleared.", "TГјm dГјДџme eЕџlemeleri temizlendi."));
+                    });
+        }
+
+        infoNote(tr("Assign Single Tap (1x), Double Tap (2x) and Triple Tap (3x) actions for each remote button вЂ” such as opening the Control Panel overlay, the Recent Apps Switcher overlay, or any installed app.",
+                "Her kumanda dГјДџmesi iГ§in Tek BasД±Еџ (1x), Г‡ift BasД±Еџ (2x) ve ГњГ§lГј BasД±Еџ (3x) eylemleri atayД±n вЂ” Г¶rneДџin Denetim Paneli katmanД±nД±, Son Uygulamalar DeДџiЕџtiricisi katmanД±nД± veya yГјklГј herhangi bir uygulamayД± aГ§Д±n."));
+    }
+
+    void pageQuickAndHome() {
+        section(tr("HOME & PERMISSIONS", "ANA EKRAN VE Д°ZД°NLER"));
+        row(tr("Default home screen", "VarsayД±lan ana ekran"),
+                () -> Perms.isDefaultHome(this) ? tr("Active", "Etkin") : tr("Set as defaultвЂ¦", "VarsayД±lan yapвЂ¦"),
+                () -> Perms.requestDefaultHome(this));
+        row(tr("Continue Watching & DND permission", "Д°zlemeye Devam Et ve RahatsД±z Etmeyin izni"),
+                () -> Perms.hasListener(this) ? tr("Allowed", "Д°zin verildi")
+                        : Perms.listenerSupported(this) ? tr("AllowвЂ¦", "Д°zin verвЂ¦") : tr("Not on this TV", "Bu TV'de yok"),
+                () -> Perms.requestListener(this));
+        row(tr("Navigation click sounds", "Gezinme tД±klama sesleri"),
+                () -> Clicks.enabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> Clicks.setEnabled(this, !Clicks.enabled(this)));
+
+        section(tr("PRESENTATION & SYSTEM", "SUNUM VE SД°STEM"));
+        row(tr("Presentation mode", "Sunum modu"),
+                () -> com.techgenius.tvoslauncher.present.Presenter.enabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean on = !com.techgenius.tvoslauncher.present.Presenter.enabled(this);
+                    com.techgenius.tvoslauncher.present.Presenter.set(this, com.techgenius.tvoslauncher.present.Presenter.KEY_ENABLED, on);
+                });
+        row(tr("Presentation address & QR code", "Sunum adresi ve QR kodu"),
+                () -> com.techgenius.tvoslauncher.present.Presenter.enabled(this)
+                        ? com.techgenius.tvoslauncher.present.Presenter.address().replace("http://", "")
+                        : tr("Turn on first", "Г–nce etkinleЕџtirin"),
+                this::showPresentInfo);
+        row(tr("Run first-time setup againвЂ¦", "Д°lk kurulumu tekrar Г§alД±ЕџtД±rвЂ¦"),
+                () -> "вЂє",
+                () -> {
+                    getSharedPreferences("setup", MODE_PRIVATE).edit().putInt("cur_step", 0).apply();
+                    startActivity(new Intent(this, SetupActivity.class).putExtra("step", 0));
+                });
+        row(tr("Open Android TV SettingsвЂ¦", "Android TV AyarlarД±nД± AГ§вЂ¦"),
+                () -> "вЂє",
+                () -> Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS)));
+
+        section(tr("BACKUP & RESTORE", "YEDEKLEME VE GERД° YГњKLEME"));
+        row(tr("Backup settings to Download", "AyarlarД± Download klasГ¶rГјne yedekle"),
+                () -> "Download/" + CustomMedia.SETTINGS_BACKUP_FILENAME,
+                () -> CustomMedia.backupSettingsToDownload(this, this::refreshAll));
+        row(tr("Restore settings from folderвЂ¦", "KlasГ¶rden ayarlarД± geri yГјkleвЂ¦"),
+                () -> tr("Choose folder вЂє", "KlasГ¶r seГ§ вЂє"),
+                () -> CustomMedia.showRestoreSettingsPicker(this, this::refreshAll));
+    }
+
+    void pageAdvanced() {
+        section(tr("ADB & SECURITY MODE", "ADB VE GГњVENLД°K MODU"));
+        twoLineRow(tr("ADB operating mode", "ADB Г§alД±Еџma modu"),
+                () -> LocalAdb.getAdbModeLabel(this),
+                this::showAdbModeSelectorDialog);
+        row(tr("ADB connection status", "ADB baДџlantД± durumu"),
+                () -> LocalAdb.getStatusLabel(this),
+                this::pairOrRepairAdb);
+        row(tr("Pair / Repair ADB connection", "ADB baДџlantД±sД±nД± eЕџleЕџtir / onar"),
+                () -> LocalAdb.isPaired(this) ? tr("Repair", "Onar") : tr("Pair now", "Ећimdi eЕџleЕџtir"),
+                this::pairOrRepairAdb);
+        row(tr("Turn On / Off ADB", "ADB'yi AГ§ / Kapat"),
+                () -> (LocalAdb.isAdbSettingEnabled(this) || LocalAdb.portReachable)
+                        ? tr("On", "AГ§Д±k")
+                        : tr("Off", "KapalД±"),
+                this::toggleAdbPort);
+        row(tr("Check permissions", "Д°zinleri kontrol et"),
+                this::permissionsSummaryCount,
+                () -> openSubMenu("check_permissions"));
+        row(tr("Remove / revoke all permissions", "TГјm izinleri kaldД±r / geri al"),
+                () -> tr("Revoke вЂє", "KaldД±r вЂє"),
+                this::confirmRevokeAllPermissions);
+
+        section(tr("STARTUP & KEEP ALIVE", "BAЕћLANGIГ‡ VE KEEP ALIVE"));
+        row(tr("Launch automatically on system boot", "Sistem aГ§Д±lД±ЕџД±nda otomatik baЕџlat"),
+                () -> com.techgenius.tvoslauncher.present.BootReceiver.isLaunchOnBootEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !com.techgenius.tvoslauncher.present.BootReceiver.isLaunchOnBootEnabled(this);
+                    com.techgenius.tvoslauncher.present.BootReceiver.setLaunchOnBootEnabled(this, next);
+                    refreshAll();
+                    showStatusMsg(next
+                            ? tr("tvOS Launcher will launch immediately on system boot.",
+                                 "tvOS Launcher sistem aГ§Д±lД±ЕџД±nda anД±nda otomatik baЕџlatД±lacak.")
+                            : tr("Automatic launch on boot disabled.",
+                                 "Sistem aГ§Д±lД±ЕџД±nda otomatik baЕџlatma kapatД±ldД±."));
+                });
+        row(tr("Keep Alive (Auto-repair Accessibility)", "Keep Alive (EriЕџilebilirliДџi otomatik onar)"),
+                () -> LocalAdb.isKeepAliveEnabled(this) ? tr("On (Default)", "AГ§Д±k (VarsayД±lan)") : tr("Off", "KapalД±"),
+                this::toggleKeepAliveWithWarning);
+        row(I18n.t(this, "caffeine_title"),
+                () -> PowerService.isCaffeineEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !PowerService.isCaffeineEnabled(this);
+                    PowerService.setCaffeineEnabled(this, next);
+                    refreshAll();
+                    showStatusMsg(next
+                            ? tr("Caffeine enabled вЂ” TV will stay awake and block automatic Ambient / sleep mode.",
+                                 "Caffeine etkinleЕџtirildi вЂ” TV uyanД±k kalacak ve otomatik Ortam / uyku modunu engelleyecek.")
+                            : tr("Caffeine disabled.", "Caffeine devre dД±ЕџД± bД±rakД±ldД±."));
+                });
+        infoNote(I18n.t(this, "caffeine_desc"));
+
+        infoNote(tr("Security Note: Keep Alive is enabled by default. In Secure Mode, tvOS Launcher uses WRITE_SECURE_SETTINGS to restore Accessibility directly in-process without touching ADB (even if ADB is enabled on the TV). In Persistent ADB Mode, Keep Alive can also use Local ADB on port 5555.",
+                "GГјvenlik Notu: Keep Alive varsayД±lan olarak aГ§Д±ktД±r. GГјvenli Mod'da tvOS Launcher, ADB'yi hiГ§ kullanmadan (TV'de ADB aГ§Д±k olsa bile) EriЕџilebilirliДџi doДџrudan WRITE_SECURE_SETTINGS ile onarД±r. KalД±cД± ADB Modu'nda ise port 5555 Гјzerinden yerel ADB'yi de kullanabilir."));
+
+        section(tr("CLEANYOURTV (BETA)", "CLEANYOURTV (BETA)"));
+        twoLineRow(tr("Choose TV model", "TV modelini seГ§in"),
+                () -> CleanYourTv.getSelectedModelSummary(this),
+                () -> {
+                    cytAutoContinueToDebloat = false;
+                    openSubMenu("cyt_models");
+                });
+        row(tr("Debloat status", "Debloat durumu"),
+                () -> advDebloatSummary != null ? advDebloatSummary : "вЂ¦",
+                () -> openSubMenu("cyt_saved"));
+        row(tr("Debloat TVвЂ¦", "TV Debloat BaЕџlatвЂ¦"),
+                () -> tr("Start вЂє", "BaЕџlat вЂє"),
+                () -> {
+                    if (CleanYourTv.getSelectedModelSlug(this).isEmpty()) {
+                        cytAutoContinueToDebloat = true;
+                        openSubMenu("cyt_models");
+                    } else {
+                        cytChecklistItems = null;
+                        openSubMenu("cyt_debloat");
+                    }
+                });
+        row(tr("Disable system launchersвЂ¦", "Sistem baЕџlatД±cД±larД±nД± devre dД±ЕџД± bД±rakвЂ¦"),
+                () -> advLaunchersSummary != null ? advLaunchersSummary : "вЂ¦",
+                () -> openSubMenu("cyt_launchers"));
+        row(tr("Manual debloat (All system apps)вЂ¦", "Manuel debloat (TГјm sistem uygulamalarД±)вЂ¦"),
+                () -> tr("Advanced вЂє", "GeliЕџmiЕџ вЂє"),
+                this::promptManualDebloatWarning);
+        row(tr("Disabled apps backup", "Devre dД±ЕџД± bД±rakД±lan uygulamalar kaydД±"),
+                () -> advSavedSummary != null ? advSavedSummary : "вЂ¦",
+                () -> openSubMenu("cyt_saved"));
+        row(tr("Restore debloated appsвЂ¦", "Debloat edilen uygulamalarД± geri yГјkleвЂ¦"),
+                () -> tr("Restore вЂє", "Geri YГјkle вЂє"),
+                () -> openSubMenu("cyt_restore"));
+        row(tr("Ad-blocking Private DNS (AdGuard)", "Reklam engelleyici Г–zel DNS (AdGuard)"),
+                () -> CleanYourTv.isAdguardDnsActive(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> CleanYourTv.toggleAdguardDns(this, this::refreshAll));
+
+        infoNote(tr("CleanYourTV (Beta) runs the CleanYourTV debloat profiles directly on your TV over Local ADB without needing a PC. Choose your TV model (or scan by installed system app packages), disable stock launchers or bloatware, and restore them anytime with one tap.",
+                "CleanYourTV (Beta), bilgisayara ihtiyaГ§ duymadan CleanYourTV debloat profillerini Yerel ADB Гјzerinden doДџrudan TV'nizde Г§alД±ЕџtД±rД±r. TV modelinizi seГ§in (veya yГјklГј sistem uygulamasД± paketlerine gГ¶re tarayД±n), stok baЕџlatД±cД±larД± veya gereksiz uygulamalarД± devre dД±ЕџД± bД±rakД±n ve istediДџiniz zaman tek dokunuЕџla geri yГјkleyin."));
+
+        // Expensive PackageManager scans (launchers, debloat status) run off the UI thread so the
+        // page's first frames aren't blocked; rows show "вЂ¦" until the values arrive.
+        loadAdvancedSummariesAsync();
+        if (LocalAdb.getAdbMode(this) == LocalAdb.ADB_MODE_PERSISTENT) {
+            LocalAdb.probePortAsync(this, () -> runOnUiThread(() -> {
+                if (!isFinishing()) refreshAll();
+            }));
+        } else {
+            LocalAdb.portReachable = false;
+        }
+    }
+
+    private volatile String advLaunchersSummary, advDebloatSummary, advSavedSummary;
+    private boolean advSummariesLoading;
+
+    private void loadAdvancedSummariesAsync() {
+        if (advSummariesLoading) return;
+        advSummariesLoading = true;
+        final android.content.Context app = this;
+        new Thread(() -> {
+            String launchers, debloat, saved;
+            try {
+                launchers = CleanYourTv.getSystemLaunchersSummary(app);
+                debloat = CleanYourTv.getDebloatStatusSummary(app);
+                saved = CleanYourTv.getSavedDisabledSummary(app);
+            } catch (Throwable t) {
+                launchers = debloat = saved = "";
+            }
+            final String l = launchers, d = debloat, s = saved;
+            runOnUiThread(() -> {
+                advSummariesLoading = false;
+                boolean changed = !l.equals(advLaunchersSummary) || !d.equals(advDebloatSummary)
+                        || !s.equals(advSavedSummary);
+                advLaunchersSummary = l;
+                advDebloatSummary = d;
+                advSavedSummary = s;
+                if (changed && !isFinishing()) refreshAll();
+            });
+        }, "adv-summaries").start();
+    }
+
+    private boolean checkingLatestRelease = false;
+
+    void pageUpdates() {
+        section(tr("UPDATES", "GГњNCELLEMELER"));
+        row(tr("Automatic updates", "Otomatik gГјncellemeler"),
+                () -> AppUpdater.isAutoUpdateEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    boolean next = !AppUpdater.isAutoUpdateEnabled(this);
+                    AppUpdater.setAutoUpdateEnabled(this, next);
+                    refreshAll();
+                    showStatusMsg(next
+                            ? tr("Automatic updates enabled.", "Otomatik gГјncellemeler etkinleЕџtirildi.")
+                            : tr("Automatic updates disabled.", "Otomatik gГјncellemeler devre dД±ЕџД± bД±rakД±ldД±."));
+                    if (next) {
+                        AppUpdater.checkAutoUpdateIfNeeded(this);
+                    }
+                });
+        row(tr("Check for updates", "GГјncellemeleri kontrol et"),
+                () -> tr("Check now вЂє", "Ећimdi kontrol et вЂє"),
+                () -> AppUpdater.manualCheckAndPrompt(this, this::refreshAll));
+
+        section(tr("VERSION INFO", "SГњRГњM BД°LGД°SД°"));
+        infoRow(tr("Current version", "Mevcut sГјrГјm"), "v" + AppUpdater.getCurrentVersion(this), null);
+        infoRowDynamic(tr("GitHub release latest version", "GitHub son sГјrГјm"),
+                () -> {
+                    String latest = AppUpdater.getCachedLatestVersion(this);
+                    if (latest != null && !latest.isEmpty()) {
+                        return "v" + latest;
+                    }
+                    return checkingLatestRelease
+                            ? tr("CheckingвЂ¦", "Kontrol ediliyorвЂ¦")
+                            : tr("Tap Check for updates", "GГјncellemeleri kontrol et'e basД±n");
+                },
+                null);
+
+        infoNote(tr("Checks GitHub Releases (gyurdzhyan8631-netizen/tvOS-Launcher) for the latest APK and installs updates directly on your TV.",
+                "En gГјncel APK iГ§in GitHub SГјrГјmlerini (gyurdzhyan8631-netizen/tvOS-Launcher) kontrol eder ve gГјncellemeleri doДџrudan TV'nize kurar."));
+
+        if (!checkingLatestRelease) {
+            checkingLatestRelease = true;
+            refreshAll();
+            AppUpdater.checkForUpdates(this, (success, latestVersion, downloadUrl, updateAvailable, errorMsg) -> {
+                checkingLatestRelease = false;
+                if (!isFinishing()) {
+                    refreshAll();
+                    if (success && updateAvailable) {
+                        AppUpdater.showUpdateAvailableDialog(this, latestVersion, downloadUrl,
+                                AppUpdater.getCachedChangelog(this), this::refreshAll);
+                    }
+                }
+            });
+        }
+    }
+
+    private void showVolumeFixModeSelectorDialog() {
+        int curMode = ButtonMapper.getVolumeHoldFixMode(this);
+        String[] opts = new String[]{
+            (curMode == ButtonMapper.VOLUME_FIX_MODE_1 ? "вњ“ " : "   ")
+                    + tr("Mode 1 вЂ” Standard (Default, for most Android TVs & IR remotes)",
+                         "Mod 1 вЂ” Standart (VarsayД±lan, Г§oДџu Android TV ve IR kumanda iГ§in)"),
+            (curMode == ButtonMapper.VOLUME_FIX_MODE_2 ? "вњ“ " : "   ")
+                    + tr("Mode 2 вЂ” HY320 / Projector (AudioService & IR pulse-burst mode)",
+                         "Mod 2 вЂ” HY320 / Projeksiyon (AudioService ve IR darbe modu)"),
+            (curMode == ButtonMapper.VOLUME_FIX_MODE_3 ? "вњ“ " : "   ")
+                    + tr("Mode 3 вЂ” Onn TV Box (Fast release stop, 0 extra steps on release, ADB & Secure mode)",
+                         "Mod 3 вЂ” Onn TV Box (TuЕџu bД±rakД±nca anД±nda durur, fazladan ses artД±ЕџД± yapmaz, ADB ve GГјvenli mod)")
+        };
+        dialog(tr("Volume Button Fix Mode", "Ses TuЕџu DГјzeltme Modu"))
+                .setItems(opts, (d, which) -> {
+                    int nextMode;
+                    if (which == 2) {
+                        nextMode = ButtonMapper.VOLUME_FIX_MODE_3;
+                    } else if (which == 1) {
+                        nextMode = ButtonMapper.VOLUME_FIX_MODE_2;
+                    } else {
+                        nextMode = ButtonMapper.VOLUME_FIX_MODE_1;
+                    }
+                    ButtonMapper.setVolumeHoldFixMode(this, nextMode);
+                    refreshAll();
+                    if (nextMode == ButtonMapper.VOLUME_FIX_MODE_1) {
+                        showStatusMsg(tr("Volume Fix Mode 1 (Standard) selected.",
+                                "Ses TuЕџu DГјzeltme Modu 1 (Standart) seГ§ildi."));
+                    } else if (nextMode == ButtonMapper.VOLUME_FIX_MODE_2) {
+                        showStatusMsg(tr("Volume Fix Mode 2 (HY320 / Projector) selected.",
+                                "Ses TuЕџu DГјzeltme Modu 2 (HY320 / Projeksiyon) seГ§ildi."));
+                    } else {
+                        showStatusMsg(tr("Volume Fix Mode 3 (Onn TV Box) selected.",
+                                "Ses TuЕџu DГјzeltme Modu 3 (Onn TV Box) seГ§ildi."));
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    void pageAbout() {
+        section(tr("APPLICATION", "UYGULAMA"));
+        infoRow(tr("Home screen", "Ana ekran"), "tvOS Launcher", null);
+        infoRow(tr("Developer", "GeliЕџtirici"), "techgenius", null);
+        infoRow(tr("Version", "SГјrГјm"), version(), null);
+        infoRow(tr("Settings kept", "AyarlarД±n saklandД±ДџД± yer"), tr("On this TV", "Bu TV'de"), null);
+
+        section(tr("BACKUP & RESTORE", "YEDEKLEME VE GERД° YГњKLEME"));
+        row(tr("Backup settings to Download", "AyarlarД± Download klasГ¶rГјne yedekle"),
+                () -> "Download/" + CustomMedia.SETTINGS_BACKUP_FILENAME,
+                () -> CustomMedia.backupSettingsToDownload(this, this::refreshAll));
+        row(tr("Restore settings from folderвЂ¦", "KlasГ¶rden ayarlarД± geri yГјkleвЂ¦"),
+                () -> tr("Choose folder вЂє", "KlasГ¶r seГ§ вЂє"),
+                () -> CustomMedia.showRestoreSettingsPicker(this, this::refreshAll));
+
+        section(tr("RESET", "SIFIRLAMA"));
+        row(tr("Reset settings to defaults", "AyarlarД± varsayД±lana sД±fД±rla"),
+                () -> "",
+                () -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(tr("Reset settings?", "Ayarlar sД±fД±rlansД±n mД±?"))
+                        .setMessage(tr("This resets look, scenes, clock and language settings back to defaults.",
+                                "Bu iЕџlem gГ¶rГјnГјm, sahne, saat ve dil ayarlarД±nД± varsayД±lana sД±fД±rlar."))
+                        .setPositiveButton(tr("Reset", "SД±fД±rla"), (d, w) -> resetAllAppDataAndReturnToSetup())
+                        .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                        .show());
+    }
+
+    /**
+     * Signs the dock's continue-watching popup out of Nuvio/Stremio. Only the launcher's session
+     * ends; the app itself stays signed in. Signing back in is the QR on the app's dock tile.
+     */
+    private void confirmWatchSignOut(WatchCloud cloud) {
+        if (!cloud.isSignedIn()) {
+            showStatusMsg(tr("To sign in, focus the " + cloud.name() + " tile on the Home screen and scan the QR code.",
+                    "GiriЕџ yapmak iГ§in Ana ekranda " + cloud.name() + " simgesine gel ve QR kodu tara."));
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(tr("Sign out of " + cloud.name() + "?", cloud.name() + " hesabД±ndan Г§Д±kД±lsД±n mД±?"))
+                .setMessage(tr("Continue watching on the dock will stop showing your " + cloud.name()
+                                + " titles. The " + cloud.name() + " app itself stays signed in.",
+                        "Dock'taki izlemeye devam et artД±k " + cloud.name() + " iГ§eriklerini gГ¶stermeyecek. "
+                                + cloud.name() + " uygulamasД±nД±n kendisinde oturum aГ§Д±k kalД±r."))
+                .setPositiveButton(tr("Sign out", "Г‡Д±kД±Еџ yap"), (d, w) -> new Thread(() -> {
+                    cloud.signOut();  // tells the server too, so it can take a moment
+                    runOnUiThread(() -> {
+                        if (isFinishing()) return;
+                        refreshAll();
+                        showStatusMsg(tr("Signed out of " + cloud.name() + ".", cloud.name() + " hesabД±ndan Г§Д±kД±ldД±."));
+                    });
+                }, "watch-sign-out").start())
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    private void resetAllAppDataAndReturnToSetup() {
+        try {
+            java.io.File spDir = new java.io.File(getApplicationInfo().dataDir, "shared_prefs");
+            if (spDir.exists() && spDir.isDirectory()) {
+                java.io.File[] files = spDir.listFiles();
+                if (files != null) {
+                    for (java.io.File f : files) {
+                        String name = f.getName();
+                        if (name.endsWith(".xml")) {
+                            String prefName = name.substring(0, name.length() - 4);
+                            getSharedPreferences(prefName, MODE_PRIVATE).edit().clear().commit();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String[] knownPrefs = {
+            "settings", "setup", "profiles", "home", "home_default",
+            "app_custom_names", "button_mapper", "control_panel",
+            "weather", "suggestions", "inputs", "clicks",
+            "media_watch", "cleanyourtv_prefs", "local_adb", "present",
+            "custom_media", "app_updater"
+        };
+        for (String p : knownPrefs) {
+            try {
+                getSharedPreferences(p, MODE_PRIVATE).edit().clear().commit();
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            MediaWatchService.Store.clear(this);
+        } catch (Throwable ignored) {
+        }
+        I18n.resetCache();
+        Intent setup = new Intent(this, SetupActivity.class)
+                .putExtra("step", 0)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(setup);
+        finish();
+    }
+
+    private String permissionsSummaryCount() {
+        int granted = 0;
+        int total = 4;
+        if (Perms.isDefaultHome(this)) granted++;
+        if (ButtonMapper.isServiceEnabled(this)) granted++;
+        if (Perms.hasListener(this)) granted++;
+        if (Perms.hasLocation(this)) granted++;
+        return granted + " / " + total + " " + tr("active", "etkin");
+    }
+
+    private void showAdbModeSelectorDialog() {
+        int curMode = LocalAdb.getAdbMode(this);
+        String[] opts = {
+            (curMode == LocalAdb.ADB_MODE_SECURE_CLOSE ? "вњ“ " : "   ")
+                    + tr("Secure Mode вЂ” Grant WRITE_SECURE_SETTINGS & Close ADB (Recommended)",
+                         "GГјvenli Mod вЂ” WRITE_SECURE_SETTINGS Ver ve ADB'yi Kapat (Г–nerilen)"),
+            (curMode == LocalAdb.ADB_MODE_PERSISTENT ? "вњ“ " : "   ")
+                    + tr("Persistent ADB Mode вЂ” Keep Network ADB Open (Optional)",
+                         "KalД±cД± ADB Modu вЂ” AДџ ADB'sini AГ§Д±k Tut (Д°steДџe BaДџlД±)")
+        };
+        dialog(tr("ADB Operating Mode", "ADB Г‡alД±Еџma Modu"))
+                .setItems(opts, (d, which) -> {
+                    int nextMode = (which == 1) ? LocalAdb.ADB_MODE_PERSISTENT : LocalAdb.ADB_MODE_SECURE_CLOSE;
+                    if (nextMode == LocalAdb.ADB_MODE_PERSISTENT
+                            && !LocalAdb.isAdbSettingEnabled(this) && !LocalAdb.portReachable) {
+                        dialog(tr("Enable ADB for Persistent Mode?", "KalД±cД± Mod Д°Г§in ADB AГ§Д±lsД±n mД±?"))
+                                .setMessage(tr(
+                                        "ADB debugging is currently turned off. Persistent ADB Mode requires ADB to be enabled.\n\nWould you like to enable ADB and switch to Persistent ADB Mode?",
+                                        "ADB hata ayД±klama Еџu anda kapalД±. KalД±cД± ADB Modu iГ§in ADB'nin aГ§Д±k olmasД± gerekir.\n\nADB'yi aГ§Д±p KalД±cД± ADB Moduna geГ§mek ister misiniz?"))
+                                .setPositiveButton(tr("Enable ADB & Switch", "ADB'yi AГ§ ve GeГ§"), (d2, w2) -> {
+                                    AlertDialog progress = dialog(tr("Turning On ADBвЂ¦", "ADB AГ§Д±lД±yorвЂ¦"))
+                                            .setMessage(tr("Enabling ADB debugging and switching to Persistent ADB ModeвЂ¦",
+                                                    "ADB hata ayД±klama aГ§Д±lД±yor ve KalД±cД± ADB Moduna geГ§iliyorвЂ¦"))
+                                            .setCancelable(false)
+                                            .create();
+                                    progress.show();
+                                    LocalAdb.enableAdbPort(this, (success, msg) -> runOnUiThread(() -> {
+                                        if (isFinishing()) return;
+                                        try {
+                                            progress.dismiss();
+                                        } catch (Throwable ignored) {
+                                        }
+                                        LocalAdb.setAdbMode(this, LocalAdb.ADB_MODE_PERSISTENT);
+                                        refreshAll();
+                                        if (list != null) {
+                                            list.postDelayed(this::refreshAll, 500);
+                                        }
+                                        if (success) {
+                                            showStatusMsg(tr("ADB enabled and switched to Persistent ADB Mode.",
+                                                    "ADB aГ§Д±ldД± ve KalД±cД± ADB Moduna geГ§ildi."));
+                                        } else {
+                                            dialog(tr("Turn On ADB Debugging", "ADB Hata AyД±klamayД± AГ§Д±n"))
+                                                    .setMessage(tr(
+                                                            "Open Developer Options and turn on USB Debugging / Network Debugging to complete switching to Persistent ADB Mode.",
+                                                            "KalД±cД± ADB Moduna geГ§iЕџi tamamlamak iГ§in GeliЕџtirici SeГ§enekleri'nden USB / AДџ Hata AyД±klamayД± aГ§Д±n."))
+                                                    .setPositiveButton(tr("Open Developer OptionsвЂ¦", "GeliЕџtirici SeГ§eneklerini AГ§вЂ¦"), (d3, w3) -> {
+                                                        Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                                                        if (!Suggestions.start(this, dev)) {
+                                                            Intent about = new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS);
+                                                            if (!Suggestions.start(this, about)) {
+                                                                Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS));
+                                                            }
+                                                        }
+                                                    })
+                                                    .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                                                    .show();
+                                        }
+                                    }));
+                                })
+                                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                                .show();
+                        return;
+                    }
+                    LocalAdb.setAdbMode(this, nextMode);
+                    refreshAll();
+                    if (nextMode == LocalAdb.ADB_MODE_SECURE_CLOSE) {
+                        showStatusMsg(tr("Secure Mode selected вЂ” ADB will grant WRITE_SECURE_SETTINGS and close port 5555 when paired.",
+                                "GГјvenli Mod seГ§ildi вЂ” EЕџleЕџtirildiДџinde WRITE_SECURE_SETTINGS verilir ve port 5555 kapatД±lД±r."));
+                    } else {
+                        showStatusMsg(tr("Persistent ADB Mode selected вЂ” Port 5555 stays open for CleanYourTV & ADB tools.",
+                                "KalД±cД± ADB Modu seГ§ildi вЂ” Port 5555 CleanYourTV ve ADB araГ§larД± iГ§in aГ§Д±k kalД±r."));
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    private void toggleAdbPort() {
+        boolean adbOn = LocalAdb.isAdbSettingEnabled(this) || LocalAdb.portReachable;
+        if (adbOn) {
+            confirmCloseAdbPort();
+        } else {
+            AlertDialog progress = dialog(tr("Turning On ADBвЂ¦", "ADB AГ§Д±lД±yorвЂ¦"))
+                    .setMessage(tr("Enabling ADB debuggingвЂ¦", "ADB hata ayД±klama etkinleЕџtiriliyorвЂ¦"))
+                    .setCancelable(false)
+                    .create();
+            progress.show();
+            LocalAdb.enableAdbPort(this, (success, msg) -> runOnUiThread(() -> {
+                if (isFinishing()) return;
+                try {
+                    progress.dismiss();
+                } catch (Throwable ignored) {
+                }
+                refreshAll();
+                if (list != null) {
+                    list.postDelayed(this::refreshAll, 500);
+                }
+                if (success) {
+                    showStatusMsg(tr("ADB debugging enabled.", "ADB hata ayД±klama aГ§Д±ldД±."));
+                } else {
+                    dialog(tr("Turn On ADB Debugging", "ADB Hata AyД±klamayД± AГ§Д±n"))
+                            .setMessage(tr(
+                                    "Open Developer Options and turn on USB Debugging / Network Debugging.",
+                                    "GeliЕџtirici SeГ§enekleri'ni aГ§Д±p USB / AДџ Hata AyД±klamayД± etkinleЕџtirin."))
+                            .setPositiveButton(tr("Open Developer OptionsвЂ¦", "GeliЕџtirici SeГ§eneklerini AГ§вЂ¦"), (d, w) -> {
+                                Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                                if (!Suggestions.start(this, dev)) {
+                                    Intent about = new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS);
+                                    if (!Suggestions.start(this, about)) {
+                                        Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS));
+                                    }
+                                }
+                            })
+                            .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                            .show();
+                }
+            }));
+        }
+    }
+
+    private void confirmCloseAdbPort() {
+        dialog(tr("Close ADB (Disable Port 5555)", "ADB'yi Kapat (Port 5555'i Kapat)"))
+                .setMessage(tr(
+                        "This runs 'settings put global adb_enabled 0' over Local ADB and verifies that port 5555 is closed on your home network.\n\n"
+                        + "If WRITE_SECURE_SETTINGS is already granted, tvOS Launcher will continue repairing Accessibility in-process without needing ADB!\n\n"
+                        + "Tip: For maximum security, you can also open Developer Options and click 'Revoke USB debugging authorizations'.",
+                        "Bu iЕџlem Yerel ADB Гјzerinden 'settings put global adb_enabled 0' komutunu Г§alД±ЕџtД±rД±r ve ev aДџД±nД±zda port 5555'in kapandД±ДџД±nД± doДџrular.\n\n"
+                        + "WRITE_SECURE_SETTINGS izni zaten verilmiЕџse tvOS Launcher, ADB'ye ihtiyaГ§ duymadan EriЕџilebilirliДџi doДџrudan uygulama iГ§inden onarmaya devam eder!\n\n"
+                        + "Д°pucu: Maksimum gГјvenlik iГ§in GeliЕџtirici SeГ§enekleri'nden 'USB hata ayД±klama yetkilerini geri al' seГ§eneДџine de tД±klayabilirsiniz."))
+                .setPositiveButton(tr("Close ADB Now", "ADB'yi Ећimdi Kapat"), (d, w) -> {
+                    if (LocalAdb.getAdbMode(this) != LocalAdb.ADB_MODE_SECURE_CLOSE) {
+                        LocalAdb.setAdbMode(this, LocalAdb.ADB_MODE_SECURE_CLOSE);
+                    }
+                    AlertDialog progress = dialog(tr("Closing ADBвЂ¦", "ADB KapatД±lД±yorвЂ¦"))
+                            .setMessage(tr("Running settings put global adb_enabled 0 and verifying port 5555вЂ¦",
+                                    "settings put global adb_enabled 0 Г§alД±ЕџtД±rД±lД±yor ve port 5555 kontrol ediliyorвЂ¦"))
+                            .setCancelable(false)
+                            .create();
+                    progress.show();
+                    LocalAdb.closeAdbPort(this, (success, msg) -> runOnUiThread(() -> {
+                        if (isFinishing()) return;
+                        try {
+                            progress.dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                        refreshAll();
+                        showStatusMsg(msg);
+                    }));
+                })
+                .setNeutralButton(tr("Developer OptionsвЂ¦", "GeliЕџtirici SeГ§enekleriвЂ¦"), (d, w) -> {
+                    Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                    if (!Suggestions.start(this, dev)) {
+                        Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS));
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    private void toggleKeepAliveWithWarning() {
+        boolean currentlyOn = LocalAdb.isKeepAliveEnabled(this);
+        if (currentlyOn) {
+            LocalAdb.setKeepAliveEnabled(this, false);
+            refreshAll();
+            showStatusMsg(tr("Keep Alive disabled.", "Keep Alive devre dД±ЕџД± bД±rakД±ldД±."));
+            return;
+        }
+        boolean hasSecure = LocalAdb.hasWriteSecureSettings(this);
+        dialog(tr("Enable Keep Alive?", "Keep Alive EtkinleЕџtirilsin mi?"))
+                .setMessage(hasSecure
+                        ? tr("Keep Alive monitors the Accessibility Service and automatically restores it if your TV turns it off.\n\n"
+                             + "вњ“ Because WRITE_SECURE_SETTINGS is granted on this TV, Keep Alive repairs Accessibility directly in-process without needing Network ADB (port 5555) to stay open.",
+                             "Keep Alive, EriЕџilebilirlik Servisini izler ve TV'niz kapatД±rsa otomatik olarak yeniden aГ§ar.\n\n"
+                             + "вњ“ Bu TV'de WRITE_SECURE_SETTINGS izni verildiДџi iГ§in Keep Alive, AДџ ADB'sinin (port 5555) aГ§Д±k kalmasД±na gerek duymadan EriЕџilebilirliДџi doДџrudan uygulama iГ§inden onarД±r.")
+                        : tr("вљ пёЏ Security Warning:\n\n"
+                             + "Keep Alive monitors and restores permissions if your TV turns them off in the background.\n\n"
+                             + "Without WRITE_SECURE_SETTINGS, Keep Alive requires Network Debugging (ADB on port 5555) to stay enabled on your home network. For better security, run Pair / Repair ADB in Secure Mode first so WRITE_SECURE_SETTINGS is granted and port 5555 can be closed.\n\n"
+                             + "Enable Keep Alive anyway?",
+                             "вљ пёЏ GГјvenlik UyarД±sД±:\n\n"
+                             + "Keep Alive, TV'niz arka planda izinleri kapatД±rsa otomatik olarak yeniden aГ§ar.\n\n"
+                             + "WRITE_SECURE_SETTINGS izni olmadan Keep Alive'Д±n Г§alД±ЕџmasД± iГ§in AДџ Hata AyД±klamanД±n (port 5555) aГ§Д±k kalmasД± gerekir. Daha yГјksek gГјvenlik iГ§in Г¶nce GГјvenli Mod'da ADB EЕџleЕџtir / Onar Г§alД±ЕџtД±rarak WRITE_SECURE_SETTINGS iznini verin.\n\n"
+                             + "Keep Alive yine de etkinleЕџtirilsin mi?"))
+                .setPositiveButton(tr("Enable Keep Alive", "Keep Alive'Д± EtkinleЕџtir"), (d, w) -> {
+                    LocalAdb.setKeepAliveEnabled(this, true);
+                    LocalAdb.checkAndRepairPermissionsIfNeeded(this, true);
+                    refreshAll();
+                    showStatusMsg(tr("Keep Alive enabled.", "Keep Alive etkinleЕџtirildi."));
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    private void pairOrRepairAdb() {
+        AlertDialog progress = dialog(tr("Pair / Repair ADB", "ADB EЕџleЕџtir / Onar"))
+                .setMessage(tr(
+                        "Connecting to local ADB on port 5555 and granting permissionsвЂ¦\n\nIf an \u201cAllow USB debugging?\u201d prompt appears, check \u201cAlways allow\u201d and press Allow.",
+                        "Port 5555 Гјzerinden yerel ADB'ye baДџlanД±lД±yor ve izinler veriliyorвЂ¦\n\nEkranda \u201cUSB hata ayД±klamaya izin verilsin mi?\u201d penceresi Г§Д±karsa \u201cHer zaman izin ver\u201di iЕџaretleyip Д°zin Ver'e basД±n."))
+                .setCancelable(false)
+                .create();
+        progress.show();
+
+        LocalAdb.grantAllPermissions(this, (success, msg) -> runOnUiThread(() -> {
+            if (isFinishing()) return;
+            try {
+                progress.dismiss();
+            } catch (Exception ignored) {
+            }
+            refreshAll();
+            if (list != null) {
+                list.postDelayed(this::refreshAll, 350);
+                list.postDelayed(this::refreshAll, 900);
+            }
+            if (success) {
+                showStatusMsg(tr("ADB paired and all permissions granted!", "ADB eЕџleЕџti ve tГјm izinler verildi!"));
+            } else {
+                dialog(tr("ADB Debugging Needed", "ADB Hata AyД±klama Gerekli"))
+                        .setMessage(tr(
+                                "Could not connect to local ADB on port 5555.\n\n1. Open Settings \u2192 System \u2192 About and click Build 7 times.\n2. Open Developer Options and turn on USB Debugging / Network Debugging.\n3. Return here and tap Pair / Repair again.",
+                                "Port 5555 Гјzerinden yerel ADB'ye baДџlanД±lamadД±.\n\n1. Ayarlar \u2192 Sistem \u2192 HakkД±nda menГјsГјnden YapД± NumarasД±'na 7 kez basД±n.\n2. GeliЕџtirici SeГ§enekleri'nden USB / AДџ Hata AyД±klamayД± aГ§Д±n.\n3. Buraya dГ¶nГјp tekrar EЕџleЕџtir / Onar'a basД±n."))
+                        .setPositiveButton(tr("Open Developer OptionsвЂ¦", "GeliЕџtirici SeГ§eneklerini AГ§вЂ¦"), (d, w) -> {
+                            Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                            if (!Suggestions.start(this, dev)) {
+                                Intent about = new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS);
+                                if (!Suggestions.start(this, about)) {
+                                    Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS));
+                                }
+                            }
+                        })
+                        .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                        .show();
+            }
+        }));
+    }
+
+    private void confirmRevokeAllPermissions() {
+        dialog(tr("Remove / Revoke All Permissions", "TГјm Д°zinleri KaldД±r / Geri Al"))
+                .setMessage(tr(
+                        "This will disable Keep Alive and remove Accessibility Service, Notification Access, Default Home Role, and launcher permissions (both locally and via ADB).",
+                        "Bu iЕџlem Keep Alive'Д± kapatД±r ve EriЕџilebilirlik Servisi, Bildirim EriЕџimi, VarsayД±lan Ana Ekran ve tГјm baЕџlatД±cД± izinlerini (hem yerel olarak hem ADB Гјzerinden) kaldД±rД±r."))
+                .setPositiveButton(tr("Revoke All Permissions", "TГјm Д°zinleri KaldД±r"), (d, w) -> {
+                    AlertDialog progress = dialog(tr("Revoking PermissionsвЂ¦", "Д°zinler KaldД±rД±lД±yorвЂ¦"))
+                            .setMessage(tr("Revoking all permissionsвЂ¦",
+                                    "TГјm izinler kaldД±rД±lД±yorвЂ¦"))
+                            .setCancelable(false)
+                            .create();
+                    progress.show();
+                    LocalAdb.revokeAllPermissions(this, (success, msg) -> runOnUiThread(() -> {
+                        if (isFinishing()) return;
+                        try {
+                            progress.dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                        refreshAll();
+                        if (list != null) {
+                            list.postDelayed(this::refreshAll, 350);
+                            list.postDelayed(this::refreshAll, 900);
+                        }
+                        showStatusMsg(msg);
+                    }));
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    private void promptManualDebloatWarning() {
+        dialog(tr("вљ пёЏ Manual Debloat Warning", "вљ пёЏ Manuel Debloat UyarД±sД±"))
+                .setMessage(tr(
+                        "WARNING: Manual Debloat lists ALL system apps installed on your TV.\n\n"
+                        + "вЂў Only disable packages if you know exactly what you are doing.\n"
+                        + "вЂў Disabling core Android system services, TV input/tuner services, or Settings packages can break HDMI inputs, Wi-Fi, remote control, or cause a bootloop.\n\n"
+                        + "Proceed at your own risk?",
+                        "UYARI: Manuel Debloat, TV'nizde yГјklГј olan TГњM sistem uygulamalarД±nД± listeler.\n\n"
+                        + "вЂў YalnД±zca ne yaptД±ДџД±nД±zД± tam olarak biliyorsanД±z paketleri devre dД±ЕџД± bД±rakД±n.\n"
+                        + "вЂў Temel Android sistem servislerini, TV giriЕџ/tuner servislerini veya Ayarlar paketlerini devre dД±ЕџД± bД±rakmak HDMI giriЕџlerini, Wi-Fi'yi, kumandayД± bozabilir veya cihazД±n aГ§Д±lmamasД±na neden olabilir.\n\n"
+                        + "Sorumluluk size ait olmak Гјzere devam edilsin mi?"))
+                .setPositiveButton(tr("I Understand вЂ” Open Manual Debloat", "AnladД±m вЂ” Manuel Debloat'u AГ§"), (d, w) -> {
+                    cytManualItems = null;
+                    cytManualFilterQuery = "";
+                    openSubMenu("cyt_manual");
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    // ================================================================ Native Right-Side Sub-Menus
+
+    private void backSubMenuRow() {
+        row("в†ђ  " + tr("Back", "Geri"), () -> "", this::closeSubMenu);
+    }
+
+    private void renderSubMenu(String subId) {
+        if (subId == null) return;
+        if ("dock_size".equals(subId)) {
+            subMenuDockSize();
+        } else if ("icon_size".equals(subId)) {
+            subMenuIconSize();
+        } else if ("home_dashboard".equals(subId)) {
+            subMenuHomeDashboard();
+        } else if ("releases_countries".equals(subId)) {
+            subMenuReleasesCountries();
+        } else if (subId.startsWith("custom_wall:")) {
+            subMenuCustomWallpaper(subId.substring("custom_wall:".length()));
+        } else if ("ambient_themes".equals(subId)) {
+            subMenuAmbientThemes();
+        } else if ("lock_screen_settings".equals(subId)) {
+            subMenuLockScreenSettings();
+        } else if ("weather_source".equals(subId)) {
+            subMenuWeatherSource();
+        } else if ("top_shelf".equals(subId)) {
+            subMenuTopShelf();
+        } else if (subId.startsWith("profile_actions:")) {
+            subMenuProfileActions(subId.substring("profile_actions:".length()));
+        } else if (subId.startsWith("cp_app:")) {
+            subMenuControlPanelApps(subId.substring("cp_app:".length()));
+        } else if (subId.startsWith("cp_act:")) {
+            String rest = subId.substring("cp_act:".length());
+            int colon = rest.indexOf(':');
+            if (colon > 0) {
+                subMenuControlPanelActivities(rest.substring(0, colon), rest.substring(colon + 1));
+            }
+        } else if (subId.startsWith("bm_key:")) {
+            try {
+                int code = Integer.parseInt(subId.substring("bm_key:".length()));
+                subMenuButtonKey(code);
+            } catch (NumberFormatException ignored) {
+                closeSubMenu();
+            }
+        } else if (subId.startsWith("bm_tap:")) {
+            String rest = subId.substring("bm_tap:".length());
+            int colon = rest.indexOf(':');
+            if (colon > 0) {
+                try {
+                    int code = Integer.parseInt(rest.substring(0, colon));
+                    int tap = Integer.parseInt(rest.substring(colon + 1));
+                    subMenuButtonTapTarget(code, tap);
+                } catch (NumberFormatException ignored) {
+                    closeSubMenu();
+                }
+            }
+        } else if ("default_home".equals(subId)) {
+            subMenuDefaultHome();
+        } else if ("check_permissions".equals(subId)) {
+            subMenuCheckPermissions();
+        } else if ("cyt_models".equals(subId)) {
+            subMenuCytModels();
+        } else if ("cyt_models_all".equals(subId)) {
+            subMenuCytAllModels();
+        } else if ("cyt_models_scan".equals(subId)) {
+            subMenuCytScannedModels();
+        } else if ("cyt_debloat".equals(subId)) {
+            subMenuCytDebloat();
+        } else if ("cyt_launchers".equals(subId)) {
+            subMenuCytSystemLaunchers();
+        } else if ("cyt_manual".equals(subId)) {
+            subMenuCytManualDebloat();
+        } else if ("cyt_saved".equals(subId)) {
+            subMenuCytSavedDisabled();
+        } else if ("cyt_restore".equals(subId)) {
+            subMenuCytRestore();
+        }
+    }
+
+    private void subMenuDockSize() {
+        mainHeadView.setText(tr("Dock size", "Dock boyutu"));
+        backSubMenuRow();
+        section(tr("DOCK SCALE (-50% TO +50%)", "DOCK BOYUTU (-%50 Д°LE +%50 ARASI)"));
+        int curPct = Scenes.getDockScalePercent(this);
+        int[] steps = {50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150};
+        for (int i = 0; i < steps.length; i++) {
+            final int pct = steps[i];
+            int diff = pct - 100;
+            String label;
+            if (diff == 0) {
+                label = "100% (" + tr("Default", "VarsayД±lan") + ")";
+            } else if (diff > 0) {
+                label = pct + "% (+" + diff + "%)";
+            } else {
+                label = pct + "% (" + diff + "%)";
+            }
+            String sub = diff > 0
+                    ? tr("Larger dock вЂ” extra apps automatically move to Other apps if needed",
+                         "Daha bГјyГјk dock вЂ” ekrana sД±Дџmayan fazla uygulamalar otomatik olarak DiДџer uygulamalar'a taЕџД±nД±r")
+                    : (diff < 0 ? tr("Smaller, more compact dock", "Daha kГјГ§Гјk, kompakt dock")
+                                : tr("Standard Apple tvOS dock size", "Standart Apple tvOS dock boyutu"));
+            choiceRow(label, sub, curPct == pct, () -> {
+                Scenes.setDockScalePercent(this, pct);
+                rebuildMainRows();
+                showStatusMsg(tr("Dock size set to " + pct + "%.", "Dock boyutu %" + pct + " olarak ayarlandД±."));
+            });
+        }
+    }
+
+    private void subMenuIconSize() {
+        mainHeadView.setText(tr("Icon size", "Simge boyutu"));
+        backSubMenuRow();
+        section(tr("ICON SIZE (-40% TO +60%)", "SД°MGE BOYUTU (-%40 Д°LE +%60 ARASI)"));
+        int curPct = Scenes.getIconScalePercent(this);
+        int[] steps = {60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160};
+        for (int i = 0; i < steps.length; i++) {
+            final int pct = steps[i];
+            int diff = pct - 100;
+            String label = diff == 0 ? "100% (" + tr("Default", "VarsayД±lan") + ")"
+                    : (diff > 0 ? pct + "% (+" + diff + "%)" : pct + "% (" + diff + "%)");
+            String sub = diff > 0 ? TiggoText.t("РљСЂСѓРїРЅРµРµ РёРєРѕРЅРєРё: РІ РєРѕР»РѕРЅРєРµ РїРѕРјРµС‰Р°РµС‚СЃСЏ РјРµРЅСЊС€Рµ РїСЂРёР»РѕР¶РµРЅРёР№")
+                    : (diff < 0 ? TiggoText.t("РњРµР»СЊС‡Рµ РёРєРѕРЅРєРё: РІ РєРѕР»РѕРЅРєРµ РїРѕРјРµС‰Р°РµС‚СЃСЏ Р±РѕР»СЊС€Рµ РїСЂРёР»РѕР¶РµРЅРёР№")
+                                : TiggoText.t("РћР±С‹С‡РЅС‹Р№ СЂР°Р·РјРµСЂ РёРєРѕРЅРѕРє РЅР° СЂР°Р±РѕС‡РµРј СЃС‚РѕР»Рµ"));
+            choiceRow(label, sub, curPct == pct, () -> {
+                Scenes.setIconScalePercent(this, pct);
+                rebuildMainRows();
+                showStatusMsg(TiggoText.t("Р Р°Р·РјРµСЂ РёРєРѕРЅРѕРє: ") + pct + "%");
+            });
+        }
+    }
+
+    private void subMenuHomeDashboard() {
+        mainHeadView.setText(tr("Home screen widget settings", "Ana ekran widget ayarlarД±"));
+        backSubMenuRow();
+        section(tr("HOME SCREEN WIDGETS", "ANA EKRAN WIDGET'LARI"));
+        row(tr("Enable Home Dashboard", "Ana Ekran Panelini EtkinleЕџtir"),
+                () -> HomeDashboard.isEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    HomeDashboard.setEnabled(this, !HomeDashboard.isEnabled(this));
+                    rebuildMainRows();
+                });
+        row(tr("Show widgets when selected app has no Continue Watching", "SeГ§ili uygulamada Д°zlemeye Devam Et yoksa widget'larД± gГ¶ster"),
+                () -> HomeDashboard.isShowWhenNoCw(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    HomeDashboard.setShowWhenNoCw(this, !HomeDashboard.isShowWhenNoCw(this));
+                    refreshAll();
+                });
+
+        section(tr("DASHBOARD WIDGETS (4 HORIZONTAL TILES)", "PANEL WIDGET'LARI (4 YATAY KUTU)"));
+        row("рџ•Њ  " + I18n.t(this, "dash_prayer_times"),
+                () -> HomeDashboard.isWidgetPrayerEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    HomeDashboard.setWidgetPrayerEnabled(this, !HomeDashboard.isWidgetPrayerEnabled(this));
+                    refreshAll();
+                });
+        row("вљЅ  " + I18n.t(this, "dash_football"),
+                () -> HomeDashboard.isWidgetFootballEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    HomeDashboard.setWidgetFootballEnabled(this, !HomeDashboard.isWidgetFootballEnabled(this));
+                    refreshAll();
+                });
+        row("рџЋ¬  " + I18n.t(this, "dash_latest_releases"),
+                () -> HomeDashboard.isWidgetReleasesEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    HomeDashboard.setWidgetReleasesEnabled(this, !HomeDashboard.isWidgetReleasesEnabled(this));
+                    refreshAll();
+                });
+        row("в›…  " + I18n.t(this, "weather"),
+                () -> HomeDashboard.isWidgetWeatherEnabled(this) ? tr("On", "AГ§Д±k") : tr("Off", "KapalД±"),
+                () -> {
+                    HomeDashboard.setWidgetWeatherEnabled(this, !HomeDashboard.isWidgetWeatherEnabled(this));
+                    refreshAll();
+                });
+
+        section(tr("WIDGET SETTINGS", "WIDGET AYARLARI"));
+        row("рџЊЌ  " + I18n.t(this, "releases_country_setting") + "вЂ¦",
+                () -> HomeDashboard.getReleasesCountriesSummary(this),
+                () -> openSubMenu("releases_countries"));
+        row(tr("Prayer calculation method", "Namaz vakti hesaplama yГ¶ntemi"),
+                () -> HomeDashboard.getPrayerMethodName(this),
+                this::promptPrayerMethodDialog);
+        row(tr("Add favorite football teamвЂ¦", "Favori futbol takД±mД± ekleвЂ¦"),
+                () -> "пј‹",
+                this::promptAddFavoriteTeamDialog);
+        infoNote(tr("Displayed when no app is focused, when focus is on Settings / non-app elements, or when the focused app has no Continue Watching items.",
+                "HiГ§bir uygulama seГ§ili olmadД±ДџД±nda, odak Ayarlar veya uygulama dД±ЕџД± Г¶Дџelerde olduДџunda ya da seГ§ili uygulamanД±n Д°zlemeye Devam Et iГ§eriДџi olmadД±ДџД±nda gГ¶rГјntГјlenir."));
+    }
+
+    private void subMenuReleasesCountries() {
+        mainHeadView.setText(I18n.t(this, "releases_country_setting"));
+        backSubMenuRow();
+
+        boolean autoMode = HomeDashboard.isReleasesCountryAuto(this);
+        String autoCode = HomeDashboard.defaultCountryForUiLang(this);
+        String autoCountryLabel = autoCode;
+        for (int i = 0; i < HomeDashboard.RELEASES_COUNTRIES.length; i++) {
+            if (autoCode.equals(HomeDashboard.RELEASES_COUNTRIES[i][0])) {
+                autoCountryLabel = HomeDashboard.RELEASES_COUNTRIES[i][1] + " " + HomeDashboard.RELEASES_COUNTRIES[i][2];
+                break;
+            }
+        }
+
+        section(tr("REGION MODE", "BГ–LGE MODU"));
+        choiceRow(I18n.t(this, "releases_country_auto"),
+                tr("Currently synced to: ", "Ећu anda eЕџitlenen Гјlke: ") + autoCountryLabel,
+                autoMode,
+                () -> {
+                    HomeDashboard.setReleasesCountryAuto(this, !HomeDashboard.isReleasesCountryAuto(this));
+                    HomeDashboard.fetchLatestReleases(this, true, null);
+                    rebuildMainRows();
+                });
+
+        section(tr("COUNTRIES (SELECT ONE OR MULTIPLE)", "ГњLKELER (BД°R VEYA BД°RDEN FAZLA SEГ‡Д°N)"));
+        for (int i = 0; i < HomeDashboard.RELEASES_COUNTRIES.length; i++) {
+            final String code = HomeDashboard.RELEASES_COUNTRIES[i][0];
+            final String flag = HomeDashboard.RELEASES_COUNTRIES[i][1];
+            final String name = HomeDashboard.RELEASES_COUNTRIES[i][2];
+            boolean selected = HomeDashboard.isReleasesCountrySelected(this, code);
+            choiceRow(flag + "  " + name + " (" + code + ")",
+                    selected ? tr("Selected вЂ” press OK to toggle", "SeГ§ili вЂ” deДџiЕџtirmek iГ§in OK'a basД±n")
+                             : tr("Press OK to include releases from this country", "Bu Гјlkenin iГ§eriklerini dahil etmek iГ§in OK'a basД±n"),
+                    selected,
+                    () -> {
+                        HomeDashboard.toggleReleasesCountry(this, code);
+                        HomeDashboard.fetchLatestReleases(this, true, null);
+                        rebuildMainRows();
+                    });
+        }
+        infoNote(tr("By default, Most Watched automatically syncs with your selected UI language. Selecting any country above switches to custom multi-country mode.",
+                "VarsayД±lan olarak Г‡ok Д°zlenenler widget'Д± seГ§ili arayГјz diliyle otomatik eЕџitlenir. YukarД±dan Гјlke seГ§tiДџinizde Г¶zel Г§oklu Гјlke moduna geГ§ilir."));
+    }
+
+    private void promptPrayerMethodDialog() {
+        int cur = HomeDashboard.getPrayerMethod(this);
+        String[] opts = new String[HomeDashboard.PRAYER_METHOD_IDS.length];
+        for (int i = 0; i < opts.length; i++) {
+            opts[i] = (HomeDashboard.PRAYER_METHOD_IDS[i] == cur ? "вњ“ " : "   ")
+                    + HomeDashboard.PRAYER_METHOD_NAMES[i];
+        }
+        dialog(tr("Prayer Calculation Method", "Namaz Vakti Hesaplama YГ¶ntemi"))
+                .setItems(opts, (d, which) -> {
+                    if (which >= 0 && which < HomeDashboard.PRAYER_METHOD_IDS.length) {
+                        HomeDashboard.setPrayerMethod(this, HomeDashboard.PRAYER_METHOD_IDS[which]);
+                        refreshAll();
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+    }
+
+    private void promptAddFavoriteTeamDialog() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint("e.g. QarabaДџ, Galatasaray, Real Madrid");
+        AlertDialog dlg = dialog(tr("Add Favorite Football Team", "Favori Futbol TakД±mД± Ekle"))
+                .setView(in)
+                .setPositiveButton(tr("Add", "Ekle"), (d, w) -> {
+                    String name = in.getText().toString().trim();
+                    if (!name.isEmpty()) {
+                        HomeDashboard.addCustomFavoriteTeam(this, name);
+                        showStatusMsg(tr("Added favorite team: " + name, "Favori takД±m eklendi: " + name));
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    private void subMenuCustomWallpaper(final String scope) {
+        boolean isScene = CustomMedia.SCOPE_SCENE.equals(scope);
+        mainHeadView.setText(isScene
+                ? tr("Night Scenes Custom Wallpaper", "Gece Sahneleri Г–zel Duvar KaДџД±dД±")
+                : tr("Classic Custom Wallpaper", "Klasik Г–zel Duvar KaДџД±dД±"));
+        backSubMenuRow();
+
+        int subMode = CustomMedia.getCustomWallpaperSubMode(this, scope);
+        section(tr("CUSTOM WALLPAPER MODE", "Г–ZEL DUVAR KAДћIDI MODU"));
+        choiceRow(tr("Single / Multi Wallpapers", "Tekli / Г‡oklu Duvar KaДџД±dД±"),
+                tr("Add as many custom wallpapers as you want without any limit",
+                   "Herhangi bir sД±nД±r olmadan istediДџiniz kadar Г¶zel duvar kaДџД±dД± ekleyin"),
+                subMode == CustomMedia.CUSTOM_MODE_SINGLE_MULTI,
+                () -> {
+                    CustomMedia.setCustomWallpaperSubMode(this, scope, CustomMedia.CUSTOM_MODE_SINGLE_MULTI);
+                    rebuildMainRows();
+                });
+        choiceRow(tr("Shuffle Folder", "KlasГ¶rГј KarД±ЕџtД±r"),
+                tr("Select a folder and enable or disable individual wallpapers inside it",
+                   "Bir klasГ¶r seГ§in ve iГ§indeki duvar kaДџД±tlarД±nД± tek tek aГ§Д±p kapatД±n"),
+                subMode == CustomMedia.CUSTOM_MODE_FOLDER_SHUFFLE,
+                () -> {
+                    CustomMedia.setCustomWallpaperSubMode(this, scope, CustomMedia.CUSTOM_MODE_FOLDER_SHUFFLE);
+                    rebuildMainRows();
+                });
+        choiceRow(tr("Reddit Wallpapers", "Reddit Duvar KaДџД±tlarД±"),
+                tr("Auto-changing 1080p/4K wallpapers from your selected subreddits",
+                   "SeГ§tiДџiniz subreddit'lerden otomatik deДџiЕџen 1080p/4K duvar kaДџД±tlarД±"),
+                subMode == CustomMedia.CUSTOM_MODE_REDDIT,
+                () -> {
+                    CustomMedia.setCustomWallpaperSubMode(this, scope, CustomMedia.CUSTOM_MODE_REDDIT);
+                    CustomMedia.fetchNextRedditWallpaperAsync(this, scope, null);
+                    rebuildMainRows();
+                });
+
+        if (subMode == CustomMedia.CUSTOM_MODE_SINGLE_MULTI) {
+            section(tr("CUSTOM WALLPAPERS (UNLIMITED)", "Г–ZEL DUVAR KAДћITLARI (SINIRSIZ)"));
+            row("пј‹  " + tr("Add new wallpaperвЂ¦", "Yeni duvar kaДџД±dД± ekleвЂ¦"),
+                    () -> tr("Choose image вЂє", "GГ¶rsel seГ§ вЂє"),
+                    () -> CustomMedia.showImageFilePicker(
+                            this,
+                            tr("Select Wallpaper Image", "Duvar KaДџД±dД± GГ¶rseli SeГ§in"),
+                            false,
+                            1920,
+                            1080,
+                            null,
+                            null,
+                            bmp -> {
+                                int slot = CustomMedia.addCustomWallpaperSlot(this, scope, bmp);
+                                if (isScene) {
+                                    Scenes.enableCustomScene(this, slot, true);
+                                }
+                                rebuildMainRows();
+                                showStatusMsg(tr("Added custom wallpaper #" + slot + ".",
+                                        "Г–zel duvar kaДџД±dД± #" + slot + " eklendi."));
+                            }));
+
+            int totalSlots = CustomMedia.getCustomSlotCount(this, scope);
+            int activeSlot = CustomMedia.getActiveCustomSlot(this, scope);
+            for (int s = 1; s <= totalSlots; s++) {
+                final int slot = s;
+                boolean exists = isScene
+                        ? CustomMedia.hasCustomSceneWallpaper(this, slot)
+                        : CustomMedia.hasCustomClassicWallpaper(this, slot);
+                if (!exists) continue;
+                final String slotTitle = tr("Custom Wallpaper #", "Г–zel Duvar KaДџД±dД± #") + slot;
+                boolean isSelected = isScene
+                        ? Scenes.isSceneEnabled(this, Scenes.customSlotToId(slot))
+                        : (activeSlot == slot);
+                choiceRow(slotTitle,
+                        isScene
+                                ? tr("Tap to toggle in scene rotation В· Long-press or use actions below",
+                                     "Sahne dГ¶ngГјsГјnde aГ§Д±p kapatmak iГ§in dokunun")
+                                : tr("Tap to set as active wallpaper",
+                                     "Etkin duvar kaДџД±dД± yapmak iГ§in dokunun"),
+                        isSelected,
+                        () -> {
+                            CustomMedia.setActiveCustomSlot(this, scope, slot);
+                            if (isScene) {
+                                String cid = Scenes.customSlotToId(slot);
+                                Scenes.enableCustomScene(this, slot, !Scenes.isSceneEnabled(this, cid));
+                            }
+                            rebuildMainRows();
+                        });
+                row("   в†»  " + tr("Replace Wallpaper #", "Duvar KaДџД±dД±nД± DeДџiЕџtir #") + slot,
+                        () -> tr("Choose image вЂє", "GГ¶rsel seГ§ вЂє"),
+                        () -> CustomMedia.showImageFilePicker(
+                                this,
+                                slotTitle,
+                                false,
+                                1920,
+                                1080,
+                                tr("Remove this wallpaper", "Bu duvar kaДџД±dД±nД± kaldД±r"),
+                                () -> {
+                                    CustomMedia.removeCustomWallpaperSlot(this, scope, slot);
+                                    rebuildMainRows();
+                                },
+                                bmp -> {
+                                    if (isScene) {
+                                        CustomMedia.setCustomSceneWallpaper(this, slot, bmp);
+                                    } else {
+                                        CustomMedia.setCustomClassicWallpaper(this, slot, bmp);
+                                    }
+                                    CustomMedia.setActiveCustomSlot(this, scope, slot);
+                                    rebuildMainRows();
+                                }));
+                row("   рџ—‘  " + tr("Remove Wallpaper #", "Duvar KaДџД±dД±nД± KaldД±r #") + slot,
+                        () -> "",
+                        () -> {
+                            CustomMedia.removeCustomWallpaperSlot(this, scope, slot);
+                            rebuildMainRows();
+                        });
+            }
+        } else if (subMode == CustomMedia.CUSTOM_MODE_FOLDER_SHUFFLE) {
+            section(tr("SHUFFLE FOLDER", "KARIЕћTIRMA KLASГ–RГњ"));
+            row("рџ“Ѓ  " + tr("Select wallpaper folderвЂ¦", "Duvar kaДџД±dД± klasГ¶rГј seГ§inвЂ¦"),
+                    () -> CustomMedia.getWallpaperShuffleFolderSummary(this, scope),
+                    () -> CustomMedia.showFolderPicker(
+                            this,
+                            scope,
+                            tr("Select Wallpaper Folder", "Duvar KaДџД±dД± KlasГ¶rГј SeГ§in"),
+                            folder -> rebuildMainRows()));
+
+            String folderPath = CustomMedia.getWallpaperShuffleFolder(this, scope);
+            if (!folderPath.isEmpty()) {
+                java.io.File dir = new java.io.File(folderPath);
+                List<java.io.File> files = CustomMedia.listFolderImages(dir);
+                if (!files.isEmpty()) {
+                    section(tr("WALLPAPERS IN FOLDER (TAP TO ENABLE / DISABLE)", "KLASГ–RDEKД° DUVAR KAДћITLARI (AГ‡MAK / KAPATMAK Д°Г‡Д°N DOKUNUN)"));
+                    for (final java.io.File imgFile : files) {
+                        final String abs = imgFile.getAbsolutePath();
+                        boolean enabled = !CustomMedia.isFolderImageDisabled(this, scope, abs);
+                        choiceRow("рџ–јпёЏ  " + imgFile.getName(),
+                                enabled ? tr("Enabled in shuffle", "KarД±ЕџtД±rmada etkin")
+                                        : tr("Disabled", "Devre dД±ЕџД±"),
+                                enabled,
+                                () -> {
+                                    boolean nowDisabled = !CustomMedia.isFolderImageDisabled(this, scope, abs);
+                                    CustomMedia.setFolderImageDisabled(this, scope, abs, nowDisabled);
+                                    rebuildMainRows();
+                                });
+                    }
+                }
+            }
+        } else if (subMode == CustomMedia.CUSTOM_MODE_REDDIT) {
+            section(tr("REDDIT WALLPAPER OPTIONS", "REDDIT DUVAR KAДћIDI SEГ‡ENEKLERД°"));
+            row(tr("Auto-change interval", "Otomatik deДџiЕџim sГјresi"),
+                    () -> CustomMedia.getRedditIntervalLabel(this, scope),
+                    () -> {
+                        CustomMedia.cycleRedditIntervalMinutes(this, scope);
+                        refreshAll();
+                    });
+            row("вЏ­  " + I18n.t(this, "next_wallpaper"),
+                    () -> tr("Skip now вЂє", "Ећimdi geГ§ вЂє"),
+                    () -> {
+                        showStatusMsg(tr("Fetching next Reddit wallpaperвЂ¦", "Sonraki Reddit duvar kaДџД±dД± indiriliyorвЂ¦"));
+                        CustomMedia.fetchNextRedditWallpaperAsync(this, scope, () ->
+                                showStatusMsg(tr("Reddit wallpaper updated.", "Reddit duvar kaДџД±dД± gГјncellendi.")));
+                    });
+            row("пј‹  " + tr("Add custom subredditвЂ¦", "Г–zel subreddit ekleвЂ¦"),
+                    () -> "r/вЂ¦",
+                    () -> promptAddCustomSubredditDialog(scope));
+
+            section(tr("SUBREDDITS (SELECT SINGLE OR MULTIPLE)", "SUBREDDIT'LER (TEKLД° VEYA Г‡OKLU SEГ‡Д°M)"));
+            java.util.Set<String> activeSubs = CustomMedia.getRedditSubreddits(this, scope);
+            List<String> allSubs = CustomMedia.getAllKnownRedditSubreddits(this, scope);
+            for (final String sub : allSubs) {
+                boolean on = false;
+                for (String a : activeSubs) {
+                    if (a.equalsIgnoreCase(sub)) {
+                        on = true;
+                        break;
+                    }
+                }
+                choiceRow("r/" + sub,
+                        on ? tr("Selected", "SeГ§ili") : tr("Tap to include", "Dahil etmek iГ§in dokunun"),
+                        on,
+                        () -> {
+                            CustomMedia.toggleRedditSubreddit(this, scope, sub);
+                            CustomMedia.fetchNextRedditWallpaperAsync(this, scope, null);
+                            rebuildMainRows();
+                        });
+            }
+        }
+    }
+
+    private void promptAddCustomSubredditDialog(final String scope) {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint("e.g. WallpaperDump, ImaginaryLandscapes");
+        AlertDialog dlg = dialog(tr("Add Subreddit", "Subreddit Ekle"))
+                .setView(in)
+                .setPositiveButton(tr("Add", "Ekle"), (d, w) -> {
+                    String sub = in.getText().toString().trim();
+                    if (!sub.isEmpty()) {
+                        CustomMedia.addCustomRedditSubreddit(this, scope, sub);
+                        CustomMedia.fetchNextRedditWallpaperAsync(this, scope, null);
+                        rebuildMainRows();
+                    }
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    private void subMenuAmbientThemes() {
+        mainHeadView.setText(tr("Ambient colour themes", "Ortam renk temalarД±"));
+        backSubMenuRow();
+        section(tr("AMBIENT THEMES", "ORTAM TEMALARI"));
+        String cur = Profiles.homePrefs(this).getString("wallpaper", "photo:tessellated-pavement.jpg");
+        for (int i = 0; i < MainActivity.WALL_KEYS.length; i++) {
+            final String key = MainActivity.WALL_KEYS[i];
+            final String name = MainActivity.wallName(this, i);
+            choiceRow(name, null, key.equals(cur), () -> {
+                Profiles.homePrefs(this).edit().putString("wallpaper", key).apply();
+                rebuildMainRows();
+            });
+        }
+    }
+
+    private void subMenuWeatherSource() {
+        mainHeadView.setText(tr("Weather source", "Hava durumu kaynaДџД±"));
+        backSubMenuRow();
+        section(tr("FORECAST PROVIDER", "HAVA TAHMД°NД° SAДћLAYICISI"));
+        String cur = Weather.source(this);
+        String[] keys = Weather.SOURCES;
+        String[] names = {"Open-Meteo", "MET Norway (Yr)", "wttr.in  (3 days)"};
+        for (int i = 0; i < keys.length; i++) {
+            final String k = keys[i];
+            final String n = names[i];
+            choiceRow(n, null, k.equals(cur), () -> {
+                Weather.prefs(this).edit().putString(Weather.K_SOURCE, k).apply();
+                Weather.changed(this);
+                rebuildMainRows();
+            });
+        }
+    }
+
+    private void subMenuTopShelf() {
+        mainHeadView.setText(tr("Classic Top Shelf", "Klasik Гњst Raf"));
+        backSubMenuRow();
+        section(tr("TOP SHELF CONTENT", "ГњST RAF Д°Г‡ERД°ДћД°"));
+        String cur = Suggestions.shelf(this);
+        String[][] opts = {
+            {Suggestions.SHELF_BOTH, tr("Recommendations & News", "Г–neriler ve Haberler")},
+            {Suggestions.SHELF_RECS, tr("Recommendations", "Г–neriler")},
+            {Suggestions.SHELF_NEWS, tr("News", "Haberler")},
+            {Suggestions.SHELF_NONE, tr("Off", "KapalД±")}
+        };
+        for (String[] pair : opts) {
+            final String k = pair[0];
+            final String n = pair[1];
+            choiceRow(n, null, k.equals(cur), () -> {
+                Suggestions.setShelf(this, k);
+                rebuildMainRows();
+            });
+        }
+    }
+
+    private void subMenuProfileActions(String profileId) {
+        Profiles.Profile found = null;
+        int idx = 0;
+        List<Profiles.Profile> all = Profiles.list(this);
+        for (int i = 0; i < all.size(); i++) {
+            if (all.get(i).id.equals(profileId)) {
+                found = all.get(i);
+                idx = i;
+                break;
+            }
+        }
+        if (found == null) {
+            closeSubMenu();
+            return;
+        }
+        final Profiles.Profile p = found;
+        final int rowIdx = idx;
+        String dispName = I18n.profileName(this, p.name);
+        mainHeadView.setText(dispName);
+        backSubMenuRow();
+        section(dispName);
+        row(tr("Switch to " + dispName, dispName + " profiline geГ§"),
+                () -> Profiles.current(this).id.equals(p.id) ? tr("Active", "Etkin") : "вЂє",
+                () -> {
+                    Profiles.setCurrent(this, p.id);
+                    closeSubMenu();
+                });
+        row(tr("RenameвЂ¦", "Yeniden adlandД±rвЂ¦"),
+                () -> "вЂє",
+                () -> promptRenamePerson(p, rowIdx));
+        if (all.size() > 1) {
+            row(tr("Remove person", "KiЕџiyi kaldД±r"),
+                    () -> "",
+                    () -> {
+                        Profiles.delete(this, p.id);
+                        closeSubMenu();
+                    });
+        }
+    }
+
+    private String controlPanelActionTitle(String actionKey) {
+        if (ControlPanelOverlay.ACTION_WIFI.equals(actionKey)) return tr("Wi-Fi", "Wi-Fi");
+        if (ControlPanelOverlay.ACTION_BLUETOOTH.equals(actionKey)) return tr("Bluetooth", "Bluetooth");
+        if (ControlPanelOverlay.ACTION_SOUND.equals(actionKey)) return tr("Sound", "Ses");
+        if (ControlPanelOverlay.ACTION_INPUTS.equals(actionKey)) return tr("Inputs", "GiriЕџler");
+        if (ControlPanelOverlay.ACTION_AMBIENT.equals(actionKey)) return tr("Ambient Mode", "Ortam Modu");
+        return actionKey;
+    }
+
+    private void subMenuControlPanelApps(String actionKey) {
+        String actionTitle = controlPanelActionTitle(actionKey);
+        mainHeadView.setText(actionTitle + " вЂ” " + tr("Choose Action", "Eylem SeГ§in"));
+        backSubMenuRow();
+        section(tr("TARGET ACTION / APPLICATION", "HEDEF EYLEM / UYGULAMA"));
+
+        String curPkg = ControlPanelOverlay.getCustomPkg(this, actionKey);
+        boolean isAmbient = ControlPanelOverlay.ACTION_AMBIENT.equals(actionKey);
+        boolean isLockMode = isAmbient && ControlPanelOverlay.isAmbientLockScreenMode(this);
+
+        choiceRow("в†є  " + (isAmbient ? tr("Default (Ambient Mode)", "VarsayД±lan (Ortam Modu)")
+                                     : tr("Default (Automatic)", "VarsayД±lan (Otomatik)")),
+                isAmbient ? tr("Open TV Ambient Mode / Screensaver (or built-in fallback)",
+                               "TV Ortam Modunu / Ekran Koruyucuyu aГ§ (veya yerleЕџik gГ¶rГјnГјm)")
+                          : tr("Use built-in Android TV shortcut", "YerleЕџik Android TV kД±sayolunu kullan"),
+                curPkg.isEmpty() && !isLockMode,
+                () -> {
+                    ControlPanelOverlay.clearCustomAction(this, actionKey);
+                    closeSubMenu();
+                    showStatusMsg(actionTitle + ": " + tr("Default (Automatic)", "VarsayД±lan (Otomatik)"));
+                });
+
+        if (isAmbient) {
+            choiceRow("рџ”’  " + tr("Lock Screen", "Kilit EkranД±"),
+                    tr("Show Clock, Date & Greeting over your chosen wallpaper (press any key to return)",
+                       "SeГ§ilen duvar kaДџД±dД± Гјzerinde Saat, Tarih ve KarЕџД±lama gГ¶ster (dГ¶nmek iГ§in herhangi bir tuЕџa basД±n)"),
+                    isLockMode,
+                    () -> {
+                        ControlPanelOverlay.setAmbientLockScreenMode(this, true);
+                        closeSubMenu();
+                        showStatusMsg(actionTitle + ": " + tr("Lock Screen", "Kilit EkranД±"));
+                    });
+        }
+
+        PackageManager pm = getPackageManager();
+        List<PackageInfo> rawPkgs;
+        try {
+            rawPkgs = pm.getInstalledPackages(PackageManager.GET_ACTIVITIES);
+        } catch (Throwable t) {
+            rawPkgs = Collections.emptyList();
+        }
+
+        List<String[]> entries = new ArrayList<>();
+        for (PackageInfo pi : rawPkgs) {
+            if (pi == null || pi.packageName == null) continue;
+            int count = (pi.activities != null) ? pi.activities.length : 0;
+            if (count == 0) {
+                Intent q = new Intent().setPackage(pi.packageName);
+                List<ResolveInfo> ris = pm.queryIntentActivities(q, 0);
+                count = (ris != null) ? ris.size() : 0;
+            }
+            if (count == 0) continue;
+            String label = pi.packageName;
+            if (pi.applicationInfo != null) {
+                CharSequence cs = pi.applicationInfo.loadLabel(pm);
+                if (cs != null && cs.length() > 0) label = cs.toString().trim();
+            }
+            entries.add(new String[]{pi.packageName, label});
+        }
+        Collections.sort(entries, (a, b) -> {
+            int cmp = a[1].compareToIgnoreCase(b[1]);
+            return cmp != 0 ? cmp : a[0].compareToIgnoreCase(b[0]);
+        });
+
+        for (String[] entry : entries) {
+            final String pkg = entry[0];
+            final String label = entry[1];
+            choiceRow(label, pkg, pkg.equals(curPkg), () -> openSubMenu("cp_act:" + actionKey + ":" + pkg));
+        }
+    }
+
+    private void subMenuControlPanelActivities(String actionKey, String pkg) {
+        String actionTitle = controlPanelActionTitle(actionKey);
+        String appLabel = CleanYourTv.resolvePackageLabel(this, pkg);
+        mainHeadView.setText(appLabel + " вЂ” " + tr("Choose Activity", "Etkinlik SeГ§in"));
+        backSubMenuRow();
+        section(tr("ACTIVITIES IN ", "ETKД°NLД°KLER: ") + appLabel);
+
+        PackageManager pm = getPackageManager();
+        List<ActivityInfo> actList = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        try {
+            PackageInfo pi = pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
+            if (pi != null && pi.activities != null) {
+                for (ActivityInfo ai : pi.activities) {
+                    if (ai != null && ai.name != null && seenNames.add(ai.name)) actList.add(ai);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Intent q = new Intent().setPackage(pkg);
+            List<ResolveInfo> ris = pm.queryIntentActivities(q, 0);
+            if (ris != null) {
+                for (ResolveInfo ri : ris) {
+                    if (ri.activityInfo != null && ri.activityInfo.name != null && seenNames.add(ri.activityInfo.name)) {
+                        actList.add(ri.activityInfo);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        String curPkg = ControlPanelOverlay.getCustomPkg(this, actionKey);
+        String curCls = ControlPanelOverlay.getCustomCls(this, actionKey);
+
+        choiceRow("в…  " + tr("Default App Launch (Main Activity)", "UygulamayД± Normal BaЕџlat (Ana Etkinlik)"),
+                pkg,
+                pkg.equals(curPkg) && curCls.isEmpty(),
+                () -> {
+                    ControlPanelOverlay.setCustomAction(this, actionKey, pkg, "", appLabel);
+                    if (ControlPanelOverlay.ACTION_INPUTS.equals(actionKey)) {
+                        Inputs.prefs(this).edit().putBoolean(Inputs.K_CARD, true).apply();
+                    }
+                    closeSubMenu();
+                    closeSubMenu();
+                    showStatusMsg(actionTitle + " в†’ " + appLabel);
+                });
+
+        for (ActivityInfo ai : actList) {
+            final String fullCls = ai.name;
+            final String shortCls = fullCls.startsWith(pkg + ".") ? fullCls.substring(pkg.length()) : fullCls;
+            CharSequence actCs = ai.loadLabel(pm);
+            String actTitle = (actCs != null && actCs.length() > 0) ? actCs.toString().trim() : "";
+            final String title = (!actTitle.isEmpty() && !actTitle.equalsIgnoreCase(appLabel) && !actTitle.equals(fullCls))
+                    ? actTitle : shortCls;
+            final String summary = appLabel + " В· " + shortCls;
+            choiceRow(title, fullCls, pkg.equals(curPkg) && fullCls.equals(curCls), () -> {
+                ControlPanelOverlay.setCustomAction(this, actionKey, pkg, fullCls, summary);
+                if (ControlPanelOverlay.ACTION_INPUTS.equals(actionKey)) {
+                    Inputs.prefs(this).edit().putBoolean(Inputs.K_CARD, true).apply();
+                }
+                closeSubMenu();
+                closeSubMenu();
+                showStatusMsg(actionTitle + " в†’ " + summary);
+            });
+        }
+    }
+
+    private void subMenuButtonKey(int keyCode) {
+        String keyName = ButtonMapper.keyLabel(this, keyCode);
+        mainHeadView.setText(keyName);
+        backSubMenuRow();
+        section(keyName + " вЂ” " + tr("TAP ACTIONS", "BASIЕћ EYLEMLERД°"));
+
+        int[] taps = {ButtonMapper.TAP_SINGLE, ButtonMapper.TAP_DOUBLE, ButtonMapper.TAP_TRIPLE};
+        for (int tap : taps) {
+            final int t = tap;
+            row(ButtonMapper.tapTypeLabel(this, t),
+                    () -> ButtonMapper.targetLabel(this, ButtonMapper.getTarget(this, keyCode, t)),
+                    () -> openSubMenu("bm_tap:" + keyCode + ":" + t));
+        }
+
+        if (ButtonMapper.hasAnyMapping(this, keyCode)) {
+            section(tr("REMOVE", "KALDIR"));
+            row("рџ—‘  " + tr("Remove button remap", "DГјДџme eЕџlemesini kaldД±r"),
+                    () -> "",
+                    () -> {
+                        ButtonMapper.removeMapping(this, keyCode);
+                        closeSubMenu();
+                        showStatusMsg(tr("Removed remap for " + keyName + ".", keyName + " eЕџlemesi kaldД±rД±ldД±."));
+                    });
+        }
+    }
+
+    private void subMenuButtonTapTarget(int keyCode, int tapCount) {
+        String keyName = ButtonMapper.keyLabel(this, keyCode);
+        String tapName = ButtonMapper.tapTypeLabel(this, tapCount);
+        String current = ButtonMapper.getTarget(this, keyCode, tapCount);
+        mainHeadView.setText(keyName + " В· " + tapName);
+        backSubMenuRow();
+
+        section(tr("BUILT-IN ACTIONS", "YERLEЕћД°K EYLEMLER"));
+        choiceRow("рџљ«  " + tr("None (No action)", "Yok (Eylem yok)"),
+                null,
+                current.isEmpty(),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, "");
+                    closeSubMenu();
+                });
+        choiceRow("рџЋ›  " + tr("Control Panel (Overlay)", "Denetim Paneli (Ekran ГњstГј)"),
+                null,
+                ButtonMapper.TARGET_CONTROL_PANEL.equals(current),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, ButtonMapper.TARGET_CONTROL_PANEL);
+                    closeSubMenu();
+                });
+        choiceRow("рџ—‚  " + tr("Recent Apps Switcher (Overlay)", "Son Uygulamalar DeДџiЕџtiricisi (Ekran ГњstГј)"),
+                null,
+                ButtonMapper.TARGET_RECENT_APPS.equals(current),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, ButtonMapper.TARGET_RECENT_APPS);
+                    closeSubMenu();
+                });
+        choiceRow("рџ“є  " + I18n.t(this, "bm_inputs_overlay"),
+                tr("Switch TV / HDMI inputs on screen even if Google TV Launcher is disabled",
+                   "Google TV Launcher devre dД±ЕџД± olsa bile ekran ГјstГј panelden TV / HDMI giriЕџlerini deДџiЕџtirin"),
+                ButtonMapper.TARGET_INPUTS_OVERLAY.equals(current),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, ButtonMapper.TARGET_INPUTS_OVERLAY);
+                    closeSubMenu();
+                });
+        choiceRow("рџЊ™  " + tr("Ambient Mode / StandBy", "Ortam Modu / StandBy"),
+                null,
+                ButtonMapper.TARGET_AMBIENT.equals(current),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, ButtonMapper.TARGET_AMBIENT);
+                    closeSubMenu();
+                });
+        choiceRow("рџ”’  " + tr("Lock Screen", "Kilit EkranД±"),
+                null,
+                ButtonMapper.TARGET_LOCK_SCREEN.equals(current),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, ButtonMapper.TARGET_LOCK_SCREEN);
+                    closeSubMenu();
+                });
+        choiceRow("вЏ»  " + tr("Power Off (Screen Off)", "Kapat (EkranД± Kapat)"),
+                null,
+                ButtonMapper.TARGET_POWER_OFF.equals(current),
+                () -> {
+                    ButtonMapper.setTarget(this, keyCode, tapCount, ButtonMapper.TARGET_POWER_OFF);
+                    closeSubMenu();
+                });
+        choiceRow("вЊЁ  " + tr("Send Key Code (Remote / Media / System)вЂ¦", "TuЕџ Kodu GГ¶nder (Kumanda / Medya / Sistem)вЂ¦"),
+                current.startsWith(ButtonMapper.TARGET_KEYCODE_PREFIX) ? ButtonMapper.targetLabel(this, current) : tr("Send any Android KeyEvent keycode without 3rd-party apps", "ГњГ§ГјncГј parti uygulamaya gerek kalmadan istediДџiniz tuЕџ kodunu gГ¶nderin"),
+                current.startsWith(ButtonMapper.TARGET_KEYCODE_PREFIX),
+                () -> ButtonMapper.showSendKeyCodePickerDialog(this, keyCode, tapCount, this::closeSubMenu));
+
+        section(tr("INSTALLED APPS", "YГњKLГњ UYGULAMALAR"));
+        PackageManager pm = getPackageManager();
+        Set<String> seenPkgs = new HashSet<>();
+        List<String[]> appPairs = new ArrayList<>();
+        String[] cats = {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER};
+        for (String cat : cats) {
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(cat);
+            for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
+                if (ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (pkg.equals(getPackageName()) || seenPkgs.contains(pkg)) continue;
+                seenPkgs.add(pkg);
+                String appLabel = ri.loadLabel(pm).toString();
+                appPairs.add(new String[]{appLabel, ButtonMapper.TARGET_APP_PREFIX + pkg, pkg});
+            }
+        }
+        Collections.sort(appPairs, (x, y) -> x[0].compareToIgnoreCase(y[0]));
+        for (String[] pair : appPairs) {
+            final String appLabel = pair[0];
+            final String targetVal = pair[1];
+            final String pkg = pair[2];
+            choiceRow(appLabel, pkg, targetVal.equals(current), () -> {
+                ButtonMapper.setTarget(this, keyCode, tapCount, targetVal);
+                closeSubMenu();
+            });
+        }
+    }
+
+    private void subMenuDefaultHome() {
+        mainHeadView.setText(tr("Default home screen", "VarsayД±lan ana ekran"));
+        backSubMenuRow();
+        section(tr("DEFAULT LAUNCHER SETUP (TCL / PHILIPS / GOOGLE TV)", "VARSAYILAN BAЕћLATICI KURULUMU (TCL / PHILIPS / GOOGLE TV)"));
+
+        twoLineRow(tr("1. Set tvOS Launcher as Default via Local ADB", "1. Yerel ADB ile tvOS Launcher'Д± VarsayД±lan Yap"),
+                () -> Perms.isDefaultHome(this) ? tr("Active", "Etkin") : tr("Run ROLE_HOME & set-home-activity вЂє", "ROLE_HOME ve set-home-activity Г§alД±ЕџtД±r вЂє"),
+                () -> {
+                    AlertDialog progress = dialog(tr("Setting Default LauncherвЂ¦", "VarsayД±lan BaЕџlatД±cД± AyarlanД±yorвЂ¦"))
+                            .setMessage(tr("Setting ROLE_HOME and default home activity over Local ADBвЂ¦",
+                                    "Yerel ADB Гјzerinden ROLE_HOME ve varsayД±lan ana ekran etkinliДџi ayarlanД±yorвЂ¦"))
+                            .setCancelable(false)
+                            .create();
+                    progress.show();
+                    LocalAdb.setDefaultLauncherViaAdb(this, (success, msg) -> runOnUiThread(() -> {
+                        if (isFinishing()) return;
+                        try {
+                            progress.dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                        refreshAll();
+                        showStatusMsg(msg);
+                    }));
+                });
+
+        twoLineRow(tr("2. Disable System Launchers (Google TV / Android TV / OEM)", "2. Sistem BaЕџlatД±cД±larД±nД± Devre DД±ЕџД± BД±rak (Google TV / Android TV / OEM)"),
+                () -> CleanYourTv.getSystemLaunchersSummary(this),
+                () -> openSubMenu("cyt_launchers"));
+
+        twoLineRow(tr("3. Fix Home Button via Accessibility (Button Mapper)", "3. EriЕџilebilirlik ile Ana Ekran TuЕџu DГјzeltmesi"),
+                () -> ButtonMapper.isHomeFixEnabled(this)
+                        ? tr("On вЂ” Pressing Home launches tvOS Launcher", "AГ§Д±k вЂ” Ana Ekran tuЕџu tvOS Launcher'Д± aГ§ar")
+                        : tr("Off вЂ” Tap to enable Home button remap", "KapalД± вЂ” Ana Ekran tuЕџu yГ¶nlendirmesini aГ§mak iГ§in dokunun"),
+                () -> {
+                    boolean next = !ButtonMapper.isHomeFixEnabled(this);
+                    ButtonMapper.setHomeFixEnabled(this, next);
+                    rebuildMainRows();
+                    showStatusMsg(next
+                            ? tr("Home button fix enabled.", "Ana Ekran tuЕџu dГјzeltmesi etkinleЕџtirildi.")
+                            : tr("Home button fix disabled.", "Ana Ekran tuЕџu dГјzeltmesi kapatД±ldД±."));
+                });
+
+        twoLineRow(tr("4. Open Android System Home Settings", "4. Android Sistem Ana Ekran AyarlarД±nД± AГ§"),
+                () -> tr("Open system selector (if supported by TV) вЂє", "Sistem seГ§icisini aГ§ (TV destekliyorsa) вЂє"),
+                () -> Perms.openSystemHomeSettingsUi(this));
+
+        infoNote(tr("On TCL and Philips Android 11/12 TVs, the OEM firmware often hides the Android Default Home UI and forces the stock launcher when pressing Home. Disabling the stock launcher (Option 2) or enabling the Home Button Fix (Option 3) guarantees pressing Home always opens tvOS Launcher.",
+                "TCL ve Philips Android 11/12 TV'lerde Гјretici yazД±lД±mД± genellikle Android VarsayД±lan Ana Ekran seГ§icisini gizler ve Home tuЕџuna basД±ldД±ДџД±nda stok baЕџlatД±cД±yД± zorlar. Stok baЕџlatД±cД±yД± devre dД±ЕџД± bД±rakmak (2. SeГ§enek) veya Ana Ekran TuЕџu DГјzeltmesini aГ§mak (3. SeГ§enek) Home tuЕџunun her zaman tvOS Launcher'Д± aГ§masД±nД± saДџlar."));
+    }
+
+    private void subMenuCheckPermissions() {
+        mainHeadView.setText(tr("Check permissions", "Д°zinleri kontrol et"));
+        backSubMenuRow();
+        section(tr("PERMISSION STATUS", "Д°ZД°N DURUMU"));
+
+        row(tr("Grant All Permissions via Local ADB", "TГјm Д°zinleri Yerel ADB ile Ver"),
+                () -> tr("Grant All вЂє", "TГјmГјnГј Ver вЂє"),
+                this::pairOrRepairAdb);
+
+        row(tr("Default Home Screen", "VarsayД±lan Ana Ekran"),
+                () -> Perms.isDefaultHome(this) ? "вњ“  " + tr("Active", "Etkin") : "вњ—  " + tr("Not set", "AyarlanmadД±"),
+                () -> openSubMenu("default_home"));
+
+        row(tr("Button Mapper & Control Panel (Accessibility)", "DГјДџme EЕџleyici ve Denetim Paneli (EriЕџilebilirlik)"),
+                () -> ButtonMapper.isServiceEnabled(this) ? "вњ“  " + tr("Active", "Etkin") : "вњ—  " + tr("Disabled", "KapalД±"),
+                () -> {
+                    Intent acc = Perms.accessibilityScreen(this);
+                    if (acc == null || !Suggestions.start(this, acc)) {
+                        pairOrRepairAdb();
+                    }
+                });
+
+        row(tr("Continue Watching & DND (Notification Access)", "Д°zlemeye Devam Et ve RahatsД±z Etmeyin"),
+                () -> Perms.hasListener(this) ? "вњ“  " + tr("Allowed", "Д°zin verildi") : "вњ—  " + tr("Not allowed", "Д°zin verilmedi"),
+                () -> Perms.requestListener(this));
+
+        row(tr("Wi-Fi Name (Location)", "Wi-Fi AdД± (Konum)"),
+                () -> Perms.hasLocation(this) ? "вњ“  " + tr("Allowed", "Д°zin verildi") : "вњ—  " + tr("Not allowed", "Д°zin verilmedi"),
+                () -> Perms.requestLocation(this));
+    }
+
+    // ---------------- CleanYourTV Native Right-Side Sub-Menus ----------------
+
+    private void subMenuCytModels() {
+        CleanYourTv.HardwareMatchResult hw = CleanYourTv.findHardwareMatches(this);
+        mainHeadView.setText(tr("Choose TV model", "TV modelini seГ§in"));
+        backSubMenuRow();
+
+        section(tr("ACTIONS", "Д°ЕћLEMLER"));
+        twoLineRow(tr("рџ”Ќ Scan Installed System Apps via ADB", "рџ”Ќ ADB ile YГјklГј Sistem UygulamalarД±nД± Tara"),
+                () -> tr("Pull full app list from ADB and match models by OEM/system packages",
+                         "ADB'den tam uygulama listesini Г§ek ve sistem/Гјretici paketlerine gГ¶re eЕџleЕџtir"),
+                () -> {
+                    cytScannedMatches = null;
+                    openSubMenu("cyt_models_scan");
+                });
+        twoLineRow(tr("рџ“‹ Browse / Search All 341 TV Models", "рџ“‹ TГјm 341 TV Modeline GГ¶z At / Ara"),
+                () -> tr("View or filter the complete list of supported TV models",
+                         "Desteklenen tГјm TV modellerinin tam listesini gГ¶rГјntГјle veya filtrele"),
+                () -> {
+                    cytModelFilterQuery = "";
+                    openSubMenu("cyt_models_all");
+                });
+
+        String currentSlug = CleanYourTv.getSelectedModelSlug(this);
+        section(tr("MATCHING MODELS FOR ", "EЕћLEЕћEN MODELLER: ") + hw.deviceDescription);
+        if (hw.candidates.isEmpty()) {
+            infoNote(tr("No direct model name match for " + hw.deviceDescription + ". Use Scan Installed System Apps via ADB above to find the closest TV profile.",
+                    hw.deviceDescription + " iГ§in doДџrudan model adД± eЕџleЕџmesi bulunamadД±. En yakД±n TV profilini bulmak iГ§in yukarД±daki ADB ile YГјklГј Sistem UygulamalarД±nД± Tara seГ§eneДџini kullanД±n."));
+        } else {
+            for (CleanYourTv.ModelMatch m : hw.candidates) {
+                final CleanYourTv.ModelEntry entry = m.entry;
+                boolean isCurrent = entry.slug.equalsIgnoreCase(currentSlug);
+                choiceRow(entry.title,
+                        "[" + entry.slug + "]  вЂў  " + m.reason,
+                        isCurrent,
+                        () -> selectCytModelAndProceed(entry));
+            }
+        }
+    }
+
+    private void selectCytModelAndProceed(CleanYourTv.ModelEntry entry) {
+        CleanYourTv.setSelectedModel(this, entry);
+        cytChecklistItems = null;
+        showStatusMsg(tr("Selected model: " + entry.title, "SeГ§ilen model: " + entry.title));
+        if (cytAutoContinueToDebloat) {
+            cytAutoContinueToDebloat = false;
+            activeSubMenu = "cyt_debloat";
+            rebuildMainRows();
+            focusFirstRow();
+        } else {
+            rebuildMainRows();
+        }
+    }
+
+    private void subMenuCytScannedModels() {
+        mainHeadView.setText(tr("Models by System App Similarity", "Sistem UygulamasД± BenzerliДџine GГ¶re Modeller"));
+        backSubMenuRow();
+
+        if (cytScannedMatches == null) {
+            if (!cytScanningApps) {
+                cytScanningApps = true;
+                new Thread(() -> {
+                    Set<String> installed = CleanYourTv.fetchInstalledPackages(this, null, null);
+                    List<CleanYourTv.ModelMatch> matches = CleanYourTv.findPackageSimilarityMatches(this, installed);
+                    runOnUiThread(() -> {
+                        cytScanningApps = false;
+                        cytScannedCount = installed.size();
+                        cytScannedMatches = matches;
+                        if (!isFinishing() && "cyt_models_scan".equals(activeSubMenu)) {
+                            rebuildMainRows();
+                        }
+                    });
+                }, "cyt-submenu-scan").start();
+            }
+            infoNote(tr("Scanning installed system packages over ADB and comparing across 341 TV modelsвЂ¦",
+                    "ADB Гјzerinden yГјklГј sistem paketleri taranД±yor ve 341 TV modeliyle karЕџД±laЕџtД±rД±lД±yorвЂ¦"));
+            return;
+        }
+
+        section(tr("CLOSEST MATCHES (" + cytScannedCount + " APPS SCANNED)",
+                "EN YAKIN EЕћLEЕћMELER (" + cytScannedCount + " UYGULAMA TARANDI)"));
+        String currentSlug = CleanYourTv.getSelectedModelSlug(this);
+        for (CleanYourTv.ModelMatch m : cytScannedMatches) {
+            final CleanYourTv.ModelEntry entry = m.entry;
+            boolean isCurrent = entry.slug.equalsIgnoreCase(currentSlug);
+            choiceRow(entry.title,
+                    "[" + entry.slug + "]  вЂў  " + m.reason,
+                    isCurrent,
+                    () -> selectCytModelAndProceed(entry));
+        }
+    }
+
+    private void subMenuCytAllModels() {
+        mainHeadView.setText(tr("All 341 TV Models", "TГјm 341 TV Modeli"));
+        backSubMenuRow();
+
+        row(tr("рџ”Ќ Search / Filter by brand or modelвЂ¦", "рџ”Ќ Marka veya modele gГ¶re ara / filtreleвЂ¦"),
+                () -> cytModelFilterQuery.isEmpty() ? tr("All (341)", "TГјmГј (341)") : "\"" + cytModelFilterQuery + "\"",
+                this::promptCytModelFilter);
+        if (!cytModelFilterQuery.isEmpty()) {
+            row(tr("Clear filter (Show all)", "Filtreyi temizle (TГјmГјnГј gГ¶ster)"),
+                    () -> "",
+                    () -> {
+                        cytModelFilterQuery = "";
+                        cytAllModelsPage = 0;
+                        rebuildMainRows();
+                    });
+        } else {
+            section(tr("QUICK BRAND FILTERS", "HIZLI MARKA FД°LTRELERД°"));
+            String[][] brands = {
+                {"TCL / FFALCON / Thomson", "tcl"},
+                {"Philips / TPVision", "philips"},
+                {"Sony Bravia", "sony"},
+                {"Xiaomi / Mi TV / Redmi", "xiaomi"},
+                {"Hisense / Toshiba", "hisense"},
+                {"Skyworth / Coocaa / Strong", "skyworth"}
+            };
+            for (String[] b : brands) {
+                final String bLabel = b[0];
+                final String bQuery = b[1];
+                row("рџЏ·  " + bLabel, () -> tr("Filter вЂє", "Filtrele вЂє"), () -> {
+                    cytModelFilterQuery = bQuery;
+                    cytAllModelsPage = 0;
+                    rebuildMainRows();
+                    focusFirstRow();
+                });
+            }
+        }
+
+        List<CleanYourTv.ModelEntry> all = CleanYourTv.loadIndex(this);
+        String q = cytModelFilterQuery.trim().toLowerCase(java.util.Locale.US);
+        List<CleanYourTv.ModelEntry> filtered = new ArrayList<>();
+        for (CleanYourTv.ModelEntry m : all) {
+            if (q.isEmpty()
+                    || m.slug.toLowerCase(java.util.Locale.US).contains(q)
+                    || m.title.toLowerCase(java.util.Locale.US).contains(q)
+                    || m.headerMeta.toLowerCase(java.util.Locale.US).contains(q)) {
+                filtered.add(m);
+            }
+        }
+
+        int total = filtered.size();
+        int totalPages = Math.max(1, (total + CYT_PAGE_SIZE - 1) / CYT_PAGE_SIZE);
+        if (cytAllModelsPage >= totalPages) cytAllModelsPage = totalPages - 1;
+        if (cytAllModelsPage < 0) cytAllModelsPage = 0;
+        int start = cytAllModelsPage * CYT_PAGE_SIZE;
+        int end = Math.min(total, start + CYT_PAGE_SIZE);
+
+        if (totalPages > 1) {
+            section(tr("PAGE " + (cytAllModelsPage + 1) + " OF " + totalPages + " (" + (start + 1) + "вЂ“" + end + " OF " + total + ")",
+                    "SAYFA " + (cytAllModelsPage + 1) + " / " + totalPages + " (" + (start + 1) + "вЂ“" + end + " / " + total + ")"));
+            if (cytAllModelsPage > 0) {
+                row("в¬…  " + tr("Previous Page", "Г–nceki Sayfa"),
+                        () -> (cytAllModelsPage) + " / " + totalPages,
+                        () -> {
+                            cytAllModelsPage--;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+            if (cytAllModelsPage + 1 < totalPages) {
+                row(tr("Next Page", "Sonraki Sayfa") + "  вћЎ",
+                        () -> (cytAllModelsPage + 2) + " / " + totalPages,
+                        () -> {
+                            cytAllModelsPage++;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+        }
+
+        String currentSlug = CleanYourTv.getSelectedModelSlug(this);
+        section(tr("MODELS (" + total + ")", "MODELLER (" + total + ")"));
+        for (int i = start; i < end; i++) {
+            final CleanYourTv.ModelEntry entry = filtered.get(i);
+            boolean isCurrent = entry.slug.equalsIgnoreCase(currentSlug);
+            choiceRow(entry.title,
+                    "[" + entry.slug + "]  вЂў  " + entry.packages.size() + " " + tr("packages", "paket"),
+                    isCurrent,
+                    () -> selectCytModelAndProceed(entry));
+        }
+
+        if (totalPages > 1) {
+            section(tr("PAGE NAVIGATION", "SAYFA GEГ‡Д°ЕћД°"));
+            if (cytAllModelsPage + 1 < totalPages) {
+                row(tr("Next Page", "Sonraki Sayfa") + "  вћЎ",
+                        () -> tr("Page " + (cytAllModelsPage + 2) + " of " + totalPages,
+                                "Sayfa " + (cytAllModelsPage + 2) + " / " + totalPages),
+                        () -> {
+                            cytAllModelsPage++;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+            if (cytAllModelsPage > 0) {
+                row("в¬…  " + tr("Previous Page", "Г–nceki Sayfa"),
+                        () -> tr("Page " + cytAllModelsPage + " of " + totalPages,
+                                "Sayfa " + cytAllModelsPage + " / " + totalPages),
+                        () -> {
+                            cytAllModelsPage--;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+        }
+    }
+
+    private void promptCytModelFilter() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint(tr("e.g. tcl, philips, sony, hisense, xiaomiвЂ¦", "Г¶rn. tcl, philips, sony, hisense, xiaomiвЂ¦"));
+        in.setText(cytModelFilterQuery);
+        in.setSelection(in.getText().length());
+        int pad = u(14);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(in);
+        AlertDialog dlg = dialog(tr("Filter TV Models", "TV Modellerini Filtrele"))
+                .setView(box)
+                .setPositiveButton(tr("Filter", "Filtrele"), (d, w) -> {
+                    cytModelFilterQuery = in.getText().toString().trim();
+                    cytAllModelsPage = 0;
+                    rebuildMainRows();
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    private void subMenuCytDebloat() {
+        String slug = CleanYourTv.getSelectedModelSlug(this);
+        final CleanYourTv.ModelEntry model = CleanYourTv.findModelBySlug(this, slug);
+        if (model == null) {
+            cytAutoContinueToDebloat = true;
+            activeSubMenu = "cyt_models";
+            subMenuCytModels();
+            return;
+        }
+
+        mainHeadView.setText(tr("Debloat TV вЂ” ", "TV Debloat вЂ” ") + model.title);
+        backSubMenuRow();
+
+        if (cytChecklistItems == null || !slug.equals(cytChecklistSlug)) {
+            if (!cytChecklistLoading) {
+                cytChecklistLoading = true;
+                new Thread(() -> {
+                    Set<String> enabled = new HashSet<>();
+                    Set<String> disabled = new HashSet<>();
+                    Set<String> installed = CleanYourTv.fetchInstalledPackages(this, enabled, disabled);
+                    boolean hasSetupwraith = installed.contains("com.google.android.tungsten.setupwraith");
+                    boolean isGoogleTv = hasSetupwraith || installed.contains("com.google.android.apps.tv.launcherx");
+                    boolean wifiOwned = false;
+                    if (isGoogleTv) {
+                        try {
+                            String wifiDump = LocalAdb.execShellOutput(this, "dumpsys wifi | grep -o 'cname=[^ ]*'");
+                            if (wifiDump != null && wifiDump.contains("com.google.android.tungsten.setupwraith")) {
+                                wifiOwned = true;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    List<CleanYourTv.DebloatItem> built = CleanYourTv.buildChecklistForModel(this, slug, installed, false);
+                    final boolean fGoogle = isGoogleTv;
+                    final boolean fWifi = wifiOwned;
+                    runOnUiThread(() -> {
+                        cytChecklistLoading = false;
+                        cytChecklistSlug = slug;
+                        cytCachedEnabledPkgs = enabled;
+                        cytChecklistIsGoogleTv = fGoogle;
+                        cytChecklistWifiOwnedBySetupwraith = fWifi;
+                        cytChecklistItems = built;
+                        if (!isFinishing() && "cyt_debloat".equals(activeSubMenu)) {
+                            rebuildMainRows();
+                        }
+                    });
+                }, "cyt-submenu-debloat").start();
+            }
+            infoNote(tr("Checking installed packages over ADB for " + model.title + "вЂ¦",
+                    model.title + " iГ§in ADB Гјzerinden yГјklГј paketler kontrol ediliyorвЂ¦"));
+            return;
+        }
+
+        if (cytChecklistItems.isEmpty()) {
+            infoNote(tr("None of the packages listed in " + model.title + " are installed on this TV.",
+                    model.title + " profilindeki paketlerin hiГ§biri bu TV'de yГјklГј deДџil."));
+            row(tr("рџ”Ќ Scan Installed System Apps to Find Matching Model", "рџ”Ќ EЕџleЕџen Modeli Bulmak Д°Г§in YГјklГј UygulamalarД± Tara"),
+                    () -> "вЂє",
+                    () -> {
+                        cytScannedMatches = null;
+                        openSubMenu("cyt_models_scan");
+                    });
+            return;
+        }
+
+        if (cytChecklistIsGoogleTv) {
+            section(tr("GOOGLE TV WI-FI NOTICE", "GOOGLE TV WI-FI UYARISI"));
+            infoNote(cytChecklistWifiOwnedBySetupwraith
+                    ? tr("вљ пёЏ Your Wi-Fi network is currently owned by setupwraith. Before disabling setupwraith, open Wi-Fi Settings, Forget your Wi-Fi network, and re-connect so Wi-Fi stays saved.",
+                         "вљ пёЏ Mevcut Wi-Fi aДџД±nД±z setupwraith tarafД±ndan kaydedilmiЕџ. setupwraith'i devre dД±ЕџД± bД±rakmadan Г¶nce Wi-Fi AyarlarД±'ndan aДџД±nД±zД± unutup yeniden baДџlanД±n.")
+                    : tr("On Google TV, if you disable setupwraith, make sure your Wi-Fi network was re-added in Wi-Fi Settings.",
+                         "Google TV'de setupwraith'i devre dД±ЕџД± bД±rakacaksanД±z Wi-Fi aДџД±nД±zД± Wi-Fi AyarlarД±'ndan yeniden eklediДџinizden emin olun."));
+            row(tr("рџ“¶ Open Wi-Fi SettingsвЂ¦", "рџ“¶ Wi-Fi AyarlarД±nД± AГ§вЂ¦"),
+                    () -> "вЂє",
+                    () -> {
+                        Intent wifi = new Intent(Settings.ACTION_WIFI_SETTINGS);
+                        if (!Suggestions.start(this, wifi)) {
+                            Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS));
+                        }
+                    });
+        }
+
+        int selectedCount = 0;
+        for (CleanYourTv.DebloatItem it : cytChecklistItems) {
+            if (it.checked) selectedCount++;
+        }
+        final int finalSelectedCount = selectedCount;
+
+        section(tr("ACTIONS", "Д°ЕћLEMLER"));
+        row(tr("вњ… Disable Selected Packages (" + finalSelectedCount + ")", "вњ… SeГ§ilen Paketleri Devre DД±ЕџД± BД±rak (" + finalSelectedCount + ")"),
+                () -> tr("Run via ADB вЂє", "ADB ile Г‡alД±ЕџtД±r вЂє"),
+                () -> {
+                    List<String> toDisable = new ArrayList<>();
+                    for (CleanYourTv.DebloatItem it : cytChecklistItems) {
+                        if (it.checked) toDisable.add(it.pkg);
+                    }
+                    if (toDisable.isEmpty()) {
+                        showStatusMsg(tr("Select at least one package first.", "Г–nce en az bir paket seГ§in."));
+                        return;
+                    }
+                    CleanYourTv.executeDebloatPackages(this, model.title, toDisable, () -> {
+                        cytChecklistItems = null;
+                        rebuildMainRows();
+                    });
+                });
+        row(tr("Select All / Select None", "TГјmГјnГј SeГ§ / SeГ§imi KaldД±r"),
+                () -> finalSelectedCount + " / " + cytChecklistItems.size(),
+                () -> {
+                    boolean anyUnchecked = false;
+                    for (CleanYourTv.DebloatItem it : cytChecklistItems) {
+                        if (!it.checked) {
+                            anyUnchecked = true;
+                            break;
+                        }
+                    }
+                    for (CleanYourTv.DebloatItem it : cytChecklistItems) {
+                        it.checked = anyUnchecked;
+                    }
+                    rebuildMainRows();
+                });
+
+        section(tr("PACKAGES ON THIS TV (" + cytChecklistItems.size() + ")", "BU TV'DEKД° PAKETLER (" + cytChecklistItems.size() + ")"));
+        for (CleanYourTv.DebloatItem it : cytChecklistItems) {
+            final CleanYourTv.DebloatItem item = it;
+            boolean alreadyDisabled = !cytCachedEnabledPkgs.isEmpty() && !cytCachedEnabledPkgs.contains(item.pkg);
+            String tag = alreadyDisabled
+                    ? tr(" [Already disabled]", " [Zaten devre dД±ЕџД±]")
+                    : (item.optionalChoice ? tr(" [Optional]", " [Д°steДџe baДџlД±]") : "");
+            String sub = item.pkg + (item.description.isEmpty() ? "" : "  вЂў  " + item.description);
+            choiceRow(item.appLabel + tag, sub, item.checked, () -> {
+                item.checked = !item.checked;
+                rebuildMainRows();
+            });
+        }
+    }
+
+    private void subMenuCytSystemLaunchers() {
+        mainHeadView.setText(tr("Disable system launchers", "Sistem baЕџlatД±cД±larД±nД± devre dД±ЕџД± bД±rak"));
+        backSubMenuRow();
+
+        if (!cytLaunchersSyncedAdb) {
+            cytLaunchersSyncedAdb = true;
+            new Thread(() -> {
+                Set<String> enabled = new HashSet<>();
+                Set<String> disabled = new HashSet<>();
+                Set<String> installed = CleanYourTv.fetchInstalledPackages(this, enabled, disabled);
+                runOnUiThread(() -> {
+                    cytCachedInstalledPkgs = installed;
+                    cytCachedEnabledPkgs = enabled;
+                    if (!isFinishing() && "cyt_launchers".equals(activeSubMenu)) {
+                        rebuildMainRows();
+                    }
+                });
+            }, "cyt-sync-launchers").start();
+        }
+
+        List<CleanYourTv.DebloatItem> launchers = CleanYourTv.getInstalledSystemLaunchers(
+                this,
+                cytCachedInstalledPkgs.isEmpty() ? null : cytCachedInstalledPkgs,
+                cytCachedEnabledPkgs.isEmpty() ? null : cytCachedEnabledPkgs);
+        if (launchers.isEmpty()) {
+            infoNote(tr("No stock Android TV / Google TV / OEM launcher packages were detected on this TV.",
+                    "Bu TV'de stok Android TV / Google TV / Гјretici baЕџlatД±cД± paketi tespit edilmedi."));
+            return;
+        }
+
+        section(tr("ONE-TAP ACTIONS", "TEK DOKUNUЕћ Д°ЕћLEMLERД°"));
+        twoLineRow(tr("Disable All Stock Launchers & Set tvOS Launcher as Home", "TГјm Stok BaЕџlatД±cД±larД± Devre DД±ЕџД± BД±rak ve tvOS'u Ana Ekran Yap"),
+                () -> tr("Disable all вЂє", "TГјmГјnГј kapat вЂє"),
+                () -> {
+                    List<String> toDisable = new ArrayList<>();
+                    for (CleanYourTv.DebloatItem it : launchers) {
+                        toDisable.add(it.pkg);
+                    }
+                    CleanYourTv.executeDebloatPackages(this, tr("System Launchers", "Sistem BaЕџlatД±cД±larД±"), toDisable, () -> {
+                        cytLaunchersSyncedAdb = false;
+                        rebuildMainRows();
+                    });
+                });
+        twoLineRow(tr("Re-enable All Stock Launchers", "TГјm Stok BaЕџlatД±cД±larД± Yeniden EtkinleЕџtir"),
+                () -> tr("Enable all вЂє", "TГјmГјnГј aГ§ вЂє"),
+                () -> {
+                    List<String> toEnable = new ArrayList<>();
+                    for (CleanYourTv.DebloatItem it : launchers) {
+                        toEnable.add(it.pkg);
+                    }
+                    CleanYourTv.enablePackagesList(this, toEnable, false, () -> {
+                        cytLaunchersSyncedAdb = false;
+                        rebuildMainRows();
+                    });
+                });
+
+        section(tr("INSTALLED SYSTEM LAUNCHERS ON THIS TV (" + launchers.size() + ")",
+                "BU TV'DE YГњKLГњ SД°STEM BAЕћLATICILARI (" + launchers.size() + ")"));
+        for (CleanYourTv.DebloatItem it : launchers) {
+            final CleanYourTv.DebloatItem item = it;
+            boolean isEnabled = item.checked;
+            String badge = isEnabled
+                    ? tr(" [Enabled вЂ” Tap to Disable]", " [Etkin вЂ” Devre DД±ЕџД± BД±rakmak Д°Г§in OK]")
+                    : tr(" [Disabled вЂ” Tap to Enable]", " [Devre DД±ЕџД± вЂ” EtkinleЕџtirmek Д°Г§in OK]");
+            choiceRow(item.appLabel + badge,
+                    item.pkg + "  вЂў  " + item.description,
+                    !isEnabled,
+                    () -> CleanYourTv.toggleSinglePackage(this, item.pkg, isEnabled, false, () -> {
+                        cytLaunchersSyncedAdb = false;
+                        rebuildMainRows();
+                    }));
+        }
+
+        infoNote(tr("Checked items are currently DISABLED. Disabling the stock system launcher (e.g. Google TV Home / LauncherX + setupwraith, Android TV Home, or TCL/Philips OEM Home) forces Android to use tvOS Launcher when pressing the Home key.",
+                "Д°Еџaretli Г¶Дџeler Еџu anda DEVRE DIЕћI bД±rakД±lmД±ЕџtД±r. Stok sistem baЕџlatД±cД±sД±nД± devre dД±ЕџД± bД±rakmak, Home tuЕџuna basД±ldД±ДџД±nda Android'in her zaman tvOS Launcher'Д± kullanmasД±nД± saДџlar."));
+    }
+
+    private void subMenuCytManualDebloat() {
+        mainHeadView.setText(tr("Manual debloat (All system apps)", "Manuel debloat (TГјm sistem uygulamalarД±)"));
+        backSubMenuRow();
+
+        // Populate immediately from PackageManager (instant with QUERY_ALL_PACKAGES + cached labels)
+        if (cytManualItems == null) {
+            cytManualItems = CleanYourTv.getAllSystemAppsForManualDebloat(
+                    this,
+                    cytCachedInstalledPkgs.isEmpty() ? null : cytCachedInstalledPkgs,
+                    cytCachedEnabledPkgs.isEmpty() ? null : cytCachedEnabledPkgs);
+            if (!cytManualLoading) {
+                cytManualLoading = true;
+                new Thread(() -> {
+                    Set<String> enabled = new HashSet<>();
+                    Set<String> disabled = new HashSet<>();
+                    Set<String> installed = CleanYourTv.fetchInstalledPackages(this, enabled, disabled);
+                    List<CleanYourTv.DebloatItem> allSys = CleanYourTv.getAllSystemAppsForManualDebloat(this, installed, enabled);
+                    runOnUiThread(() -> {
+                        cytManualLoading = false;
+                        cytCachedInstalledPkgs = installed;
+                        cytCachedEnabledPkgs = enabled;
+                        cytManualItems = allSys;
+                        if (!isFinishing() && "cyt_manual".equals(activeSubMenu)) {
+                            rebuildMainRows();
+                        }
+                    });
+                }, "cyt-submenu-manual").start();
+            }
+        }
+
+        row(tr("рџ”Ќ Filter system appsвЂ¦", "рџ”Ќ Sistem uygulamalarД±nД± filtreleвЂ¦"),
+                () -> cytManualFilterQuery.isEmpty() ? tr("All (" + cytManualItems.size() + ")", "TГјmГј (" + cytManualItems.size() + ")") : "\"" + cytManualFilterQuery + "\"",
+                this::promptCytManualFilter);
+        if (!cytManualFilterQuery.isEmpty()) {
+            row(tr("Clear filter", "Filtreyi temizle"),
+                    () -> "",
+                    () -> {
+                        cytManualFilterQuery = "";
+                        cytManualPage = 0;
+                        rebuildMainRows();
+                    });
+        }
+
+        row(tr("в†» Refresh system app list", "в†» Sistem uygulama listesini yenile"),
+                () -> "",
+                () -> {
+                    cytManualItems = null;
+                    cytManualPage = 0;
+                    rebuildMainRows();
+                });
+
+        String q = cytManualFilterQuery.trim().toLowerCase(java.util.Locale.US);
+        List<CleanYourTv.DebloatItem> filtered = new ArrayList<>();
+        for (CleanYourTv.DebloatItem it : cytManualItems) {
+            if (q.isEmpty()
+                    || it.appLabel.toLowerCase(java.util.Locale.US).contains(q)
+                    || it.pkg.toLowerCase(java.util.Locale.US).contains(q)) {
+                filtered.add(it);
+            }
+        }
+
+        int total = filtered.size();
+        int totalPages = Math.max(1, (total + CYT_PAGE_SIZE - 1) / CYT_PAGE_SIZE);
+        if (cytManualPage >= totalPages) cytManualPage = totalPages - 1;
+        if (cytManualPage < 0) cytManualPage = 0;
+        int start = cytManualPage * CYT_PAGE_SIZE;
+        int end = Math.min(total, start + CYT_PAGE_SIZE);
+
+        if (totalPages > 1) {
+            section(tr("PAGE " + (cytManualPage + 1) + " OF " + totalPages + " (" + (start + 1) + "вЂ“" + end + " OF " + total + ")",
+                    "SAYFA " + (cytManualPage + 1) + " / " + totalPages + " (" + (start + 1) + "вЂ“" + end + " / " + total + ")"));
+            if (cytManualPage > 0) {
+                row("в¬…  " + tr("Previous Page", "Г–nceki Sayfa"),
+                        () -> (cytManualPage) + " / " + totalPages,
+                        () -> {
+                            cytManualPage--;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+            if (cytManualPage + 1 < totalPages) {
+                row(tr("Next Page", "Sonraki Sayfa") + "  вћЎ",
+                        () -> (cytManualPage + 2) + " / " + totalPages,
+                        () -> {
+                            cytManualPage++;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+        }
+
+        section(tr("ALL SYSTEM APPS (" + total + " вЂ” TAP TO DISABLE / ENABLE)", "TГњM SД°STEM UYGULAMALARI (" + total + " вЂ” DEVRE DIЕћI BIRAK / ETKД°NLEЕћTД°R)"));
+        for (int i = start; i < end; i++) {
+            final CleanYourTv.DebloatItem item = filtered.get(i);
+            final boolean isCurrentlyEnabled = item.checked;
+            final boolean isCritical = CleanYourTv.isCriticalProtectedService(item.pkg, item.appLabel);
+            String statusTag = isCritical && isCurrentlyEnabled
+                    ? tr(" [Critical System Service вЂ” Protected]", " [Kritik Sistem Servisi вЂ” KorumalД±]")
+                    : (isCurrentlyEnabled
+                            ? tr(" [Enabled]", " [Etkin]")
+                            : tr(" [Disabled]", " [Devre DД±ЕџД±]"));
+            String sub = item.pkg + "  вЂў  " + item.description;
+            choiceRow(item.appLabel + statusTag, sub, !isCurrentlyEnabled, () -> {
+                if (isCurrentlyEnabled && isCritical) {
+                    dialog(tr("рџ›‘ Critical System Service", "рџ›‘ Kritik Sistem Servisi"))
+                            .setMessage(tr(
+                                    item.appLabel + " (" + item.pkg + ") is a critical system service required for your TV remote and Bluetooth connectivity.\n\nIt cannot be disabled under any circumstances.",
+                                    item.appLabel + " (" + item.pkg + ") TV kumandanД±z ve Bluetooth baДџlantД±sД± iГ§in gerekli kritik bir sistem servisidir.\n\nHiГ§bir koЕџulda devre dД±ЕџД± bД±rakД±lamaz."))
+                            .setPositiveButton(tr("OK", "Tamam"), null)
+                            .show();
+                } else if (isCurrentlyEnabled && item.optionalChoice) {
+                    dialog(tr("вљ пёЏ Core System Package", "вљ пёЏ Temel Sistem Paketi"))
+                            .setMessage(tr(
+                                    item.appLabel + " (" + item.pkg + ") is a core system package.\n\nDisabling it may break system settings, TV inputs, or cause instability. Disable anyway?",
+                                    item.appLabel + " (" + item.pkg + ") temel bir sistem paketidir.\n\nDevre dД±ЕџД± bД±rakmak sistem ayarlarД±nД± veya TV giriЕџlerini bozabilir. Yine de devre dД±ЕџД± bД±rakД±lsД±n mД±?"))
+                            .setPositiveButton(tr("Disable Anyway", "Yine de Devre DД±ЕџД± BД±rak"), (d, w) -> {
+                                CleanYourTv.toggleSinglePackage(this, item.pkg, true, true, () -> {
+                                    item.checked = false;
+                                    cytCachedEnabledPkgs.remove(item.pkg);
+                                    rebuildMainRows();
+                                });
+                            })
+                            .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                            .show();
+                } else {
+                    CleanYourTv.toggleSinglePackage(this, item.pkg, isCurrentlyEnabled, true, () -> {
+                        item.checked = !isCurrentlyEnabled;
+                        if (item.checked) {
+                            cytCachedEnabledPkgs.add(item.pkg);
+                        } else {
+                            cytCachedEnabledPkgs.remove(item.pkg);
+                        }
+                        rebuildMainRows();
+                    });
+                }
+            });
+        }
+
+        if (totalPages > 1) {
+            section(tr("PAGE NAVIGATION", "SAYFA GEГ‡Д°ЕћД°"));
+            if (cytManualPage + 1 < totalPages) {
+                row(tr("Next Page", "Sonraki Sayfa") + "  вћЎ",
+                        () -> tr("Page " + (cytManualPage + 2) + " of " + totalPages,
+                                "Sayfa " + (cytManualPage + 2) + " / " + totalPages),
+                        () -> {
+                            cytManualPage++;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+            if (cytManualPage > 0) {
+                row("в¬…  " + tr("Previous Page", "Г–nceki Sayfa"),
+                        () -> tr("Page " + cytManualPage + " of " + totalPages,
+                                "Sayfa " + cytManualPage + " / " + totalPages),
+                        () -> {
+                            cytManualPage--;
+                            rebuildMainRows();
+                            focusFirstRow();
+                        });
+            }
+        }
+    }
+
+    private void promptCytManualFilter() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint(tr("App name or package nameвЂ¦", "Uygulama adД± veya paket adД±вЂ¦"));
+        in.setText(cytManualFilterQuery);
+        in.setSelection(in.getText().length());
+        int pad = u(14);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(in);
+        AlertDialog dlg = dialog(tr("Filter System Apps", "Sistem UygulamalarД±nД± Filtrele"))
+                .setView(box)
+                .setPositiveButton(tr("Filter", "Filtrele"), (d, w) -> {
+                    cytManualFilterQuery = in.getText().toString().trim();
+                    cytManualPage = 0;
+                    rebuildMainRows();
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    private void subMenuCytSavedDisabled() {
+        mainHeadView.setText(tr("Disabled apps backup", "Devre dД±ЕџД± bД±rakД±lan uygulamalar kaydД±"));
+        backSubMenuRow();
+
+        List<String> saved = CleanYourTv.getSavedDisabledPackages(this);
+        if (saved.isEmpty()) {
+            infoNote(tr("No disabled packages have been recorded by CleanYourTV yet.",
+                    "CleanYourTV tarafД±ndan henГјz kaydedilmiЕџ devre dД±ЕџД± paket yok."));
+            return;
+        }
+
+        section(tr("ACTIONS", "Д°ЕћLEMLER"));
+        row(tr("Restore All Saved Packages (" + saved.size() + ")", "Kaydedilen TГјm Paketleri Geri YГјkle (" + saved.size() + ")"),
+                () -> tr("Restore all вЂє", "TГјmГјnГј yГјkle вЂє"),
+                () -> CleanYourTv.enablePackagesList(this, saved, true, this::rebuildMainRows));
+
+        section(tr("SAVED DISABLED PACKAGES (TAP TO RE-ENABLE)", "KAYITLI DEVRE DIЕћI PAKETLER (ETKД°NLEЕћTД°RMEK Д°Г‡Д°N OK)"));
+        PackageManager pm = getPackageManager();
+        for (String pkg : saved) {
+            final String p = pkg;
+            String label = CleanYourTv.resolvePackageLabel(this, p);
+            boolean enabledNow = false;
+            try {
+                ApplicationInfo ai = pm.getApplicationInfo(p, 0);
+                enabledNow = (ai != null && ai.enabled);
+            } catch (Throwable ignored) {
+            }
+            String st = enabledNow ? tr(" [Enabled]", " [Etkin]") : tr(" [Disabled вЂ” Tap to Enable]", " [Devre DД±ЕџД± вЂ” EtkinleЕџtir]");
+            choiceRow(label + st, p, !enabledNow, () -> {
+                CleanYourTv.enablePackagesList(this, Collections.singletonList(p), false, this::rebuildMainRows);
+            });
+        }
+    }
+
+    private void subMenuCytRestore() {
+        mainHeadView.setText(tr("Restore debloated apps", "Debloat edilen uygulamalarД± geri yГјkle"));
+        backSubMenuRow();
+
+        List<String> saved = CleanYourTv.getSavedDisabledPackages(this);
+        String slug = CleanYourTv.getSelectedModelSlug(this);
+        CleanYourTv.ModelEntry model = CleanYourTv.findModelBySlug(this, slug);
+
+        section(tr("RESTORE OPTIONS", "GERД° YГњKLEME SEГ‡ENEKLERД°"));
+        if (!saved.isEmpty()) {
+            twoLineRow(tr("Restore Saved Disabled Apps (" + saved.size() + " packages)",
+                          "Kaydedilen Devre DД±ЕџД± UygulamalarД± Geri YГјkle (" + saved.size() + " paket)"),
+                    () -> tr("Re-enable all packages disabled by CleanYourTV over ADB",
+                             "CleanYourTV ile devre dД±ЕџД± bД±rakД±lan tГјm paketleri ADB Гјzerinden yeniden etkinleЕџtir"),
+                    () -> CleanYourTv.enablePackagesList(this, saved, true, this::rebuildMainRows));
+        }
+        if (model != null && !model.packages.isEmpty()) {
+            twoLineRow(tr("Restore Selected Model Profile (" + model.title + " вЂ” " + model.packages.size() + " packages)",
+                          "SeГ§ili Model Profilini Geri YГјkle (" + model.title + " вЂ” " + model.packages.size() + " paket)"),
+                    () -> tr("Re-enable all packages in " + model.slug,
+                             model.slug + " profilindeki tГјm paketleri yeniden etkinleЕџtir"),
+                    () -> CleanYourTv.enablePackagesList(this, model.packages, true, this::rebuildMainRows));
+        }
+        if (saved.isEmpty() && model == null) {
+            infoNote(tr("No saved disabled-app backup was found, and no TV model is selected yet. Choose a TV model first if you want to restore by model profile.",
+                    "KaydedilmiЕџ devre dД±ЕџД± uygulama yedeДџi bulunamadД± ve henГјz bir TV modeli seГ§ilmedi."));
+            row(tr("Choose TV modelвЂ¦", "TV modelini seГ§inвЂ¦"),
+                    () -> "вЂє",
+                    () -> {
+                        cytAutoContinueToDebloat = false;
+                        openSubMenu("cyt_models");
+                    });
+        }
+    }
+
+    // ================================================================ Row Builders (.shead, .srow)
+
+    private Bitmap getSceneThumb(String assetPath, int reqW, int reqH) {
+        String key = assetPath + ":" + reqW + "x" + reqH;
+        Bitmap cached = SCENE_THUMB_CACHE.get(key);
+        if (cached != null && !cached.isRecycled()) return cached;
+        Bitmap raw = Scenes.loadAssetBitmap(this, assetPath, reqW, reqH);
+        if (raw != null) {
+            Bitmap scaled = Bitmap.createScaledBitmap(raw, reqW, reqH, true);
+            if (scaled != raw) raw.recycle();
+            SCENE_THUMB_CACHE.put(key, scaled);
+            return scaled;
+        }
+        return null;
+    }
+
+    private void bindAssetThumbAsync(final ImageView thumb, final String assetPath, final int reqW, final int reqH) {
+        if (assetPath == null || assetPath.isEmpty()) return;
+        final String key = assetPath + ":" + reqW + "x" + reqH;
+        Bitmap cached = SCENE_THUMB_CACHE.get(key);
+        if (cached != null && !cached.isRecycled()) {
+            thumb.setImageBitmap(cached);
+            return;
+        }
+        thumb.setImageBitmap(buildPlaceholderThumb(reqW, reqH));
+        THUMB_EXEC.execute(() -> {
+            Bitmap loaded = getSceneThumb(assetPath, reqW, reqH);
+            if (loaded != null) {
+                runOnUiThread(() -> {
+                    if (!isFinishing()) thumb.setImageBitmap(loaded);
+                });
+            }
+        });
+    }
+
+    private void bindCustomThumbAsync(final ImageView thumb, final String cacheKey, final int reqW, final int reqH,
+                                      final java.util.concurrent.Callable<Bitmap> loader) {
+        Bitmap cached = SCENE_THUMB_CACHE.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) {
+            thumb.setImageBitmap(cached);
+            return;
+        }
+        thumb.setImageBitmap(buildPlaceholderThumb(reqW, reqH));
+        THUMB_EXEC.execute(() -> {
+            try {
+                Bitmap loaded = loader.call();
+                if (loaded != null) {
+                    SCENE_THUMB_CACHE.put(cacheKey, loaded);
+                    runOnUiThread(() -> {
+                        if (!isFinishing()) thumb.setImageBitmap(loaded);
+                    });
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    /** Sub-heading (.shead in couch-tv). */
+    void section(String name) {
+        TextView t = new TextView(this);
+        t.setText(name.toUpperCase(I18n.locale(this)));
+        t.setTextColor(0x80FFFFFF);
+        t.setTypeface(Ui.font(this, "semibold"));
+        t.setLetterSpacing(0.06f);
+        Ui.textSize(t, 10.5f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = u(14);
+        lp.topMargin = list.getChildCount() == 0 ? u(2) : u(12);
+        lp.bottomMargin = u(4);
+        list.addView(t, lp);
+    }
+
+    /** Choice row (.srow.k-choice in couch-tv): bold title, optional subtitle, and stroke checkmark on the right. */
+    private void choiceRow(String titleText, String subText, boolean checked, Runnable onClick) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setPadding(u(16), u(9), u(16), u(9));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF); // rgba(255, 255, 255, 0.08)
+        r.setBackground(bg);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(titleText);
+        t.setTextColor(0xEBF4F4F6);
+        t.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(t, 14.5f);
+        texts.addView(t);
+
+        TextView s = null;
+        if (subText != null && !subText.isEmpty()) {
+            s = new TextView(this);
+            s.setText(subText);
+            s.setTextColor(0x99FFFFFF);
+            s.setTypeface(Ui.font(this, "regular"));
+            Ui.textSize(s, 11f);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = u(1);
+            texts.addView(s, slp);
+        }
+        r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(17);
+        if (cachedCheckWhite == null) {
+            cachedCheckWhite = Glyphs.get("check", cs, Color.WHITE);
+        }
+        if (cachedCheckDark == null) {
+            cachedCheckDark = Glyphs.get("check", cs, 0xFF111114);
+        }
+        ImageView mark = new ImageView(this);
+        if (checked) {
+            mark.setImageBitmap(cachedCheckWhite);
+        }
+        r.addView(mark, new LinearLayout.LayoutParams(cs, cs));
+
+        final TextView sRef = s;
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            t.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            if (sRef != null) sRef.setTextColor(has ? 0x99000000 : 0x99FFFFFF);
+            if (checked) {
+                mark.setImageBitmap(has ? cachedCheckDark : cachedCheckWhite);
+            }
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+        r.setOnClickListener(view -> onClick.run());
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    /**
+     * Scene row (.srow.k-check in couch-tv):
+     * 16:9 rounded thumbnail (.sthumb) + scene name + green circular check badge (.sbox.on).
+     * Long-pressing OK lifts the row in-place so Up/Down reorders scenes directly.
+     */
+    private void sceneCheckRow(Scenes.Spec spec, int sceneIdx, List<String> order) {
+        final boolean isLifted = spec.id.equals(liftedSceneId);
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setTag("scene:" + spec.id);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        // 16:9 Scene Thumbnail (.sthumb: 5.5rem x 3.125rem -> 46dp x 26dp)
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bindAssetThumbAsync(thumb, spec.bgAsset, tw * 2, th * 2);
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(spec.title(this));
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(20);
+        ImageView check = new ImageView(this);
+        Runnable updateCheck = () -> {
+            if (spec.id.equals(liftedSceneId)) {
+                check.setImageBitmap(Glyphs.get("updown", cs, r.isFocused() ? 0xFF111114 : Color.WHITE));
+            } else {
+                boolean on = Scenes.isSceneEnabled(this, spec.id);
+                if (on) {
+                    check.setImageBitmap(Glyphs.get("check_on", cs, Color.WHITE));
+                } else {
+                    check.setImageBitmap(Glyphs.get(r.isFocused() ? "check_off_dark" : "check_off", cs, Color.WHITE));
+                }
+            }
+        };
+        updateCheck.run();
+        refreshers.add(updateCheck);
+        r.addView(check, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(true);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            updateCheck.run();
+            float scale = has ? (isLifted ? 1.04f : 1.02f) : 1f;
+            float tx = has && isLifted ? u(6) : 0f;
+            view.animate().scaleX(scale).scaleY(scale).translationX(tx)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (liftedSceneId != null) {
+                liftedSceneId = null;
+                updateHintText(true);
+                refreshAll();
+                view.animate().scaleX(1.02f).scaleY(1.02f).translationX(0f).setDuration(150).start();
+                return;
+            }
+            if (!Scenes.toggleScene(this, spec.id)) {
+                showStatusMsg(tr("One scene has to stay on.", "En az bir sahne aГ§Д±k kalmalД±dД±r."));
+            } else {
+                showStatusMsg(null);
+            }
+            refreshAll();
+        });
+
+        r.setOnLongClickListener(view -> {
+            if (liftedSceneId != null) {
+                liftedSceneId = null;
+            } else {
+                liftedSceneId = spec.id;
+            }
+            updateHintText(true);
+            updateCheck.run();
+            boolean nowLifted = spec.id.equals(liftedSceneId);
+            view.animate().scaleX(nowLifted ? 1.04f : 1.02f)
+                    .scaleY(nowLifted ? 1.04f : 1.02f)
+                    .translationX(nowLifted ? u(6) : 0f)
+                    .setDuration(160).start();
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private Bitmap buildPlaceholderThumb(int w, int h) {
+        Bitmap cached = sPlaceholderThumb;
+        if (cached != null && !cached.isRecycled() && cached.getWidth() == w && cached.getHeight() == h) {
+            return cached;
+        }
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new android.graphics.LinearGradient(
+                0, 0, w, h,
+                0xFF282B3A, 0xFF151722,
+                android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        int gsz = Math.min(w, h) * 3 / 5;
+        Bitmap glyph = Glyphs.get("image", gsz, 0xCCFFFFFF);
+        if (glyph != null) {
+            c.drawBitmap(glyph, (w - gsz) / 2f, (h - gsz) / 2f, null);
+        }
+        sPlaceholderThumb = bmp;
+        return bmp;
+    }
+
+    private String customSceneTitle(int slot) {
+        if (slot <= 1) return tr("Custom", "Г–zel");
+        return tr("Custom " + slot, "Г–zel " + slot);
+    }
+
+    private void pickCustomSceneWallpaper(int slot) {
+        CustomMedia.showImageFilePicker(
+                this,
+                tr("Choose custom scene image", "Г–zel sahne gГ¶rseli seГ§in") + (slot > 1 ? " (" + slot + ")" : ""),
+                false,
+                1920,
+                1080,
+                null,
+                null,
+                bmp -> {
+                    if (CustomMedia.setCustomSceneWallpaper(this, slot, bmp)) {
+                        SCENE_THUMB_CACHE.remove("custom_scene:" + slot);
+                        sCachedBackdropKey = null;
+                        Scenes.enableCustomScene(this, slot, true);
+                        rebuildMainRows();
+                        showStatusMsg(tr("Custom scene wallpaper updated.", "Г–zel sahne duvar kaДџД±dД± gГјncellendi."));
+                    } else {
+                        Toast.makeText(
+                                this,
+                                tr("Could not load selected image.", "SeГ§ilen gГ¶rsel yГјklenemedi."),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    private void customSceneRow(int slot) {
+        final String cid = Scenes.customId(slot);
+        final String labelText = customSceneTitle(slot);
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setTag("scene:" + cid);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (CustomMedia.hasCustomSceneWallpaper(this, slot)) {
+            bindCustomThumbAsync(thumb, "custom_scene:" + slot, tw * 2, th * 2,
+                    () -> CustomMedia.getCustomSceneWallpaper(this, slot, tw * 2, th * 2));
+        } else {
+            thumb.setImageBitmap(buildPlaceholderThumb(tw * 2, th * 2));
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(labelText);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(20);
+        ImageView check = new ImageView(this);
+        Runnable updateCheck = () -> {
+            boolean on = Scenes.isSceneEnabled(this, cid);
+            if (on) {
+                check.setImageBitmap(Glyphs.get("check_on", cs, Color.WHITE));
+            } else {
+                check.setImageBitmap(Glyphs.get(r.isFocused() ? "check_off_dark" : "check_off", cs, Color.WHITE));
+            }
+        };
+        updateCheck.run();
+        refreshers.add(updateCheck);
+        r.addView(check, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            updateCheck.run();
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!CustomMedia.hasCustomSceneWallpaper(this, slot)) {
+                pickCustomSceneWallpaper(slot);
+                return;
+            }
+            boolean enabled = Scenes.isSceneEnabled(this, cid);
+            if (!enabled) {
+                String[] opts = {
+                    tr("Turn on Custom scene", "Г–zel sahneyi aГ§"),
+                    tr("Choose imageвЂ¦", "GГ¶rsel seГ§вЂ¦")
+                };
+                dialog(labelText)
+                        .setItems(opts, (d, which) -> {
+                            if (which == 0) {
+                                Scenes.enableCustomScene(this, slot, true);
+                                rebuildMainRows();
+                            } else {
+                                pickCustomSceneWallpaper(slot);
+                            }
+                        })
+                        .show();
+            } else {
+                String[] opts = {
+                    tr("Choose imageвЂ¦", "GГ¶rsel seГ§вЂ¦"),
+                    tr("Turn off Custom scene", "Г–zel sahneyi kapat")
+                };
+                dialog(labelText)
+                        .setItems(opts, (d, which) -> {
+                            if (which == 0) {
+                                pickCustomSceneWallpaper(slot);
+                            } else {
+                                if (!Scenes.toggleScene(this, cid)) {
+                                    showStatusMsg(tr("One scene has to stay on.", "En az bir sahne aГ§Д±k kalmalД±dД±r."));
+                                } else {
+                                    rebuildMainRows();
+                                }
+                            }
+                        })
+                        .show();
+            }
+        });
+
+        r.setOnLongClickListener(view -> {
+            pickCustomSceneWallpaper(slot);
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void pickCustomClassicWallpaper() {
+        CustomMedia.showImageFilePicker(
+                this,
+                tr("Choose custom background image", "Г–zel arka plan gГ¶rseli seГ§in"),
+                false,
+                1920,
+                1080,
+                null,
+                null,
+                bmp -> {
+                    if (CustomMedia.setCustomClassicWallpaper(this, bmp)) {
+                        SCENE_THUMB_CACHE.remove("custom_classic");
+                        Profiles.homePrefs(this).edit().putString("wallpaper", MainActivity.CUSTOM_WALL_KEY).apply();
+                        rebuildMainRows();
+                        showStatusMsg(tr("Custom background updated.", "Г–zel arka plan gГјncellendi."));
+                    } else {
+                        Toast.makeText(
+                                this,
+                                tr("Could not load selected image.", "SeГ§ilen gГ¶rsel yГјklenemedi."),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    private void customClassicPhotoRow(boolean checked) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (CustomMedia.hasCustomClassicWallpaper(this)) {
+            bindCustomThumbAsync(thumb, "custom_classic", tw * 2, th * 2, () -> {
+                Bitmap full = CustomMedia.getCustomClassicWallpaper(this);
+                if (full == null) return null;
+                Bitmap scaled = Bitmap.createScaledBitmap(full, tw * 2, th * 2, true);
+                if (scaled != full) full.recycle();
+                return scaled;
+            });
+        } else {
+            thumb.setImageBitmap(buildPlaceholderThumb(tw * 2, th * 2));
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(tr("Custom", "Г–zel"));
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(17);
+        ImageView mark = new ImageView(this);
+        if (checked) {
+            mark.setImageBitmap(Glyphs.get("check", cs, Color.WHITE));
+        }
+        r.addView(mark, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            if (checked) {
+                mark.setImageBitmap(Glyphs.get("check", cs, has ? 0xFF111114 : Color.WHITE));
+            }
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!CustomMedia.hasCustomClassicWallpaper(this)) {
+                pickCustomClassicWallpaper();
+                return;
+            }
+            if (!checked) {
+                String[] opts = {
+                    tr("Use custom background", "Г–zel arka planД± kullan"),
+                    tr("Choose imageвЂ¦", "GГ¶rsel seГ§вЂ¦")
+                };
+                dialog(tr("Custom", "Г–zel"))
+                        .setItems(opts, (d, which) -> {
+                            if (which == 0) {
+                                Profiles.homePrefs(this).edit().putString("wallpaper", MainActivity.CUSTOM_WALL_KEY).apply();
+                                rebuildMainRows();
+                            } else {
+                                pickCustomClassicWallpaper();
+                            }
+                        })
+                        .show();
+            } else {
+                pickCustomClassicWallpaper();
+            }
+        });
+
+        r.setOnLongClickListener(view -> {
+            pickCustomClassicWallpaper();
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void pickFolderForSceneShuffle() {
+        CustomMedia.showFolderPicker(
+                this,
+                CustomMedia.SCOPE_SCENE,
+                tr("Choose wallpaper folder to shuffle", "KarД±ЕџtД±rД±lacak duvar kaДџД±dД± klasГ¶rГјnГј seГ§in"),
+                dir -> {
+                    SCENE_THUMB_CACHE.remove("folder_scene");
+                    Scenes.enableFolderShuffleScene(this, true);
+                    rebuildMainRows();
+                    showStatusMsg(tr("Folder shuffle enabled: " + dir.getName(),
+                            "KlasГ¶r karД±ЕџtД±rma etkinleЕџtirildi: " + dir.getName()));
+                });
+    }
+
+    private void folderShuffleSceneRow() {
+        final String fid = Scenes.FOLDER_SHUFFLE_ID;
+        boolean hasFolder = CustomMedia.hasWallpaperShuffleFolder(this, CustomMedia.SCOPE_SCENE);
+        final String baseTitle = tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma");
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setTag("scene:" + fid);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (hasFolder) {
+            bindCustomThumbAsync(thumb, "folder_scene", tw * 2, th * 2,
+                    () -> CustomMedia.getNextShuffledFolderBitmap(this, CustomMedia.SCOPE_SCENE, tw * 2, th * 2, false));
+        } else {
+            thumb.setImageBitmap(buildPlaceholderThumb(tw * 2, th * 2));
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(baseTitle);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (hasFolder) {
+            THUMB_EXEC.execute(() -> {
+                String summary = CustomMedia.getWallpaperShuffleFolderSummary(this, CustomMedia.SCOPE_SCENE);
+                if (!summary.isEmpty()) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing()) l.setText(baseTitle + "  В·  " + summary);
+                    });
+                }
+            });
+        }
+
+        int cs = u(20);
+        ImageView check = new ImageView(this);
+        Runnable updateCheck = () -> {
+            boolean on = Scenes.isSceneEnabled(this, fid);
+            if (on) {
+                check.setImageBitmap(Glyphs.get("check_on", cs, Color.WHITE));
+            } else {
+                check.setImageBitmap(Glyphs.get(r.isFocused() ? "check_off_dark" : "check_off", cs, Color.WHITE));
+            }
+        };
+        updateCheck.run();
+        refreshers.add(updateCheck);
+        r.addView(check, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            updateCheck.run();
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!CustomMedia.hasWallpaperShuffleFolder(this, CustomMedia.SCOPE_SCENE)) {
+                pickFolderForSceneShuffle();
+                return;
+            }
+            boolean enabled = Scenes.isSceneEnabled(this, fid);
+            if (!enabled) {
+                String[] opts = {
+                    tr("Turn on Folder shuffle", "KlasГ¶r karД±ЕџtД±rmayД± aГ§"),
+                    tr("Choose folderвЂ¦", "KlasГ¶r seГ§вЂ¦")
+                };
+                dialog(tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma"))
+                        .setItems(opts, (d, which) -> {
+                            if (which == 0) {
+                                Scenes.enableFolderShuffleScene(this, true);
+                                rebuildMainRows();
+                            } else {
+                                pickFolderForSceneShuffle();
+                            }
+                        })
+                        .show();
+            } else {
+                String[] opts = {
+                    tr("Choose folderвЂ¦", "KlasГ¶r seГ§вЂ¦"),
+                    tr("Turn off Folder shuffle", "KlasГ¶r karД±ЕџtД±rmayД± kapat")
+                };
+                dialog(tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma"))
+                        .setItems(opts, (d, which) -> {
+                            if (which == 0) {
+                                pickFolderForSceneShuffle();
+                            } else {
+                                if (!Scenes.toggleScene(this, fid)) {
+                                    showStatusMsg(tr("One scene has to stay on.", "En az bir sahne aГ§Д±k kalmalД±dД±r."));
+                                } else {
+                                    rebuildMainRows();
+                                }
+                            }
+                        })
+                        .show();
+            }
+        });
+
+        r.setOnLongClickListener(view -> {
+            pickFolderForSceneShuffle();
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void pickFolderForClassicShuffle() {
+        CustomMedia.showFolderPicker(
+                this,
+                CustomMedia.SCOPE_CLASSIC,
+                tr("Choose background folder to shuffle", "KarД±ЕџtД±rД±lacak arka plan klasГ¶rГјnГј seГ§in"),
+                dir -> {
+                    SCENE_THUMB_CACHE.remove("folder_classic");
+                    Profiles.homePrefs(this).edit().putString("wallpaper", MainActivity.FOLDER_SHUFFLE_WALL_KEY).apply();
+                    rebuildMainRows();
+                    showStatusMsg(tr("Folder shuffle enabled: " + dir.getName(),
+                            "KlasГ¶r karД±ЕџtД±rma etkinleЕџtirildi: " + dir.getName()));
+                });
+    }
+
+    private void folderShuffleClassicRow(boolean checked) {
+        boolean hasFolder = CustomMedia.hasWallpaperShuffleFolder(this, CustomMedia.SCOPE_CLASSIC);
+        final String baseTitle = tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma");
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (hasFolder) {
+            bindCustomThumbAsync(thumb, "folder_classic", tw * 2, th * 2,
+                    () -> CustomMedia.getNextShuffledFolderBitmap(this, CustomMedia.SCOPE_CLASSIC, tw * 2, th * 2, false));
+        } else {
+            thumb.setImageBitmap(buildPlaceholderThumb(tw * 2, th * 2));
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(baseTitle);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (hasFolder) {
+            THUMB_EXEC.execute(() -> {
+                String summary = CustomMedia.getWallpaperShuffleFolderSummary(this, CustomMedia.SCOPE_CLASSIC);
+                if (!summary.isEmpty()) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing()) l.setText(baseTitle + "  В·  " + summary);
+                    });
+                }
+            });
+        }
+
+        int cs = u(17);
+        ImageView mark = new ImageView(this);
+        if (checked) {
+            mark.setImageBitmap(Glyphs.get("check", cs, Color.WHITE));
+        }
+        r.addView(mark, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            if (checked) {
+                mark.setImageBitmap(Glyphs.get("check", cs, has ? 0xFF111114 : Color.WHITE));
+            }
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!CustomMedia.hasWallpaperShuffleFolder(this, CustomMedia.SCOPE_CLASSIC)) {
+                pickFolderForClassicShuffle();
+                return;
+            }
+            if (!checked) {
+                String[] opts = {
+                    tr("Use folder shuffle background", "KlasГ¶r karД±ЕџtД±rma arka planД±nД± kullan"),
+                    tr("Choose folderвЂ¦", "KlasГ¶r seГ§вЂ¦")
+                };
+                dialog(tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma"))
+                        .setItems(opts, (d, which) -> {
+                            if (which == 0) {
+                                Profiles.homePrefs(this).edit().putString("wallpaper", MainActivity.FOLDER_SHUFFLE_WALL_KEY).apply();
+                                rebuildMainRows();
+                            } else {
+                                pickFolderForClassicShuffle();
+                            }
+                        })
+                        .show();
+            } else {
+                pickFolderForClassicShuffle();
+            }
+        });
+
+        r.setOnLongClickListener(view -> {
+            pickFolderForClassicShuffle();
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void subMenuLockScreenSettings() {
+        mainHeadView.setText(tr("Lock screen settings", "Kilit ekranД± ayarlarД±"));
+        backSubMenuRow();
+
+        section(tr("LOCK SCREEN OPTIONS", "KД°LД°T EKRANI SEГ‡ENEKLERД°"));
+        row(tr("Clock position", "Saat konumu"),
+                () -> Scenes.lockClockPosLabel(this),
+                () -> {
+                    Scenes.cycleLockClockPos(this);
+                    refreshAll();
+                });
+        row(tr("Auto-launch Lock Screen when idle", "BoЕџta kaldД±ДџД±nda Kilit EkranД±nД± otomatik baЕџlat"),
+                () -> Scenes.lockIdleLabel(this),
+                () -> {
+                    Scenes.cycleLockIdleMinutes(this);
+                    refreshAll();
+                });
+        row(tr("Each wallpaper stays", "Her duvar kaДџД±dД± sГјresi"),
+                () -> Scenes.getStaySeconds(this) + tr(" seconds", " saniye"),
+                () -> {
+                    Scenes.cycleStaySeconds(this);
+                    refreshAll();
+                });
+        row(tr("Preview Lock Screen now", "Kilit EkranД±nД± Еџimdi Г¶nizle"),
+                () -> "вЂє",
+                () -> MainActivity.triggerLockScreen(this));
+
+        section(tr("NIGHT SCENES", "GECE SAHNELERД°"));
+        for (Scenes.Spec spec : Scenes.ALL) {
+            lockSceneCheckRow(spec.id, spec.title(this), spec.bgAsset);
+        }
+
+        section(tr("CLASSIC WALLPAPERS", "KLASД°K DUVAR KAДћITLARI"));
+        for (int i = 0; i < Scenes.CLASSIC_PHOTOS.length; i++) {
+            String photoFile = Scenes.CLASSIC_PHOTOS[i][0];
+            String id = "photo:" + photoFile;
+            String label = I18n.s(this, Scenes.CLASSIC_PHOTOS[i][1], Scenes.CLASSIC_PHOTOS[i][2]);
+            lockSceneCheckRow(id, label, "backgrounds/" + photoFile);
+        }
+        String[] gradIds = {"aurora", "midnight", "sunset", "ocean", "graphite"};
+        for (String gid : gradIds) {
+            Scenes.Spec gspec = Scenes.byId(gid);
+            lockSceneCheckRow(gid, gspec.title(this), null);
+        }
+
+        section(tr("CUSTOM & FOLDER SHUFFLE", "Г–ZEL GГ–RSEL VE KLASГ–R KARIЕћTIRMA"));
+        lockCustomImageRow();
+        lockFolderShuffleRow();
+
+        infoNote(tr("On the Lock Screen, only Clock, Date, and Greeting are shown above your selected backgrounds. Pressing any remote button returns to where you were before.",
+                "Kilit EkranД±nda yalnД±zca seГ§ilen arka planlarД±n Гјzerinde Saat, Tarih ve KarЕџД±lama gГ¶sterilir. Kumandadaki herhangi bir tuЕџa basmak kaldД±ДџД±nД±z yere geri dГ¶ner."));
+    }
+
+    private void lockSceneCheckRow(String id, String titleText, String assetPath) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (assetPath != null && !assetPath.isEmpty()) {
+            bindAssetThumbAsync(thumb, assetPath, tw * 2, th * 2);
+        } else {
+            Bitmap tbmp = MainActivity.makeWallpaperBase(id);
+            if (tbmp != null) thumb.setImageBitmap(tbmp);
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(titleText);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(20);
+        ImageView check = new ImageView(this);
+        Runnable updateCheck = () -> {
+            boolean on = Scenes.isLockSceneEnabled(this, id);
+            if (on) {
+                check.setImageBitmap(Glyphs.get("check_on", cs, Color.WHITE));
+            } else {
+                check.setImageBitmap(Glyphs.get(r.isFocused() ? "check_off_dark" : "check_off", cs, Color.WHITE));
+            }
+        };
+        updateCheck.run();
+        refreshers.add(updateCheck);
+        r.addView(check, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            updateCheck.run();
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!Scenes.toggleLockScene(this, id)) {
+                showStatusMsg(tr("One wallpaper has to stay on.", "En az bir duvar kaДџД±dД± aГ§Д±k kalmalД±dД±r."));
+            } else {
+                showStatusMsg(null);
+            }
+            refreshAll();
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void pickCustomLockWallpaper() {
+        CustomMedia.showImageFilePicker(
+                this,
+                tr("Choose Lock Screen image", "Kilit EkranД± gГ¶rseli seГ§in"),
+                false,
+                1920,
+                1080,
+                null,
+                null,
+                bmp -> {
+                    if (CustomMedia.setCustomLockWallpaper(this, bmp)) {
+                        SCENE_THUMB_CACHE.remove("custom_lock");
+                        Scenes.enableLockScene(this, Scenes.LOCK_CUSTOM_ID, true);
+                        rebuildMainRows();
+                        showStatusMsg(tr("Custom Lock Screen image updated.", "Г–zel Kilit EkranД± gГ¶rseli gГјncellendi."));
+                    }
+                });
+    }
+
+    private void lockCustomImageRow() {
+        final String cid = Scenes.LOCK_CUSTOM_ID;
+        boolean hasCustom = CustomMedia.hasCustomLockWallpaper(this);
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (hasCustom) {
+            bindCustomThumbAsync(thumb, "custom_lock", tw * 2, th * 2,
+                    () -> CustomMedia.getCustomLockWallpaper(this, tw * 2, th * 2));
+        } else {
+            thumb.setImageBitmap(buildPlaceholderThumb(tw * 2, th * 2));
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(tr("Custom image", "Г–zel gГ¶rsel"));
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(20);
+        ImageView check = new ImageView(this);
+        Runnable updateCheck = () -> {
+            boolean on = Scenes.isLockSceneEnabled(this, cid);
+            if (on) {
+                check.setImageBitmap(Glyphs.get("check_on", cs, Color.WHITE));
+            } else {
+                check.setImageBitmap(Glyphs.get(r.isFocused() ? "check_off_dark" : "check_off", cs, Color.WHITE));
+            }
+        };
+        updateCheck.run();
+        refreshers.add(updateCheck);
+        r.addView(check, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            updateCheck.run();
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!CustomMedia.hasCustomLockWallpaper(this)) {
+                pickCustomLockWallpaper();
+                return;
+            }
+            boolean enabled = Scenes.isLockSceneEnabled(this, cid);
+            String[] opts = enabled
+                    ? new String[]{tr("Choose imageвЂ¦", "GГ¶rsel seГ§вЂ¦"), tr("Turn off Custom image", "Г–zel gГ¶rseli kapat")}
+                    : new String[]{tr("Turn on Custom image", "Г–zel gГ¶rseli aГ§"), tr("Choose imageвЂ¦", "GГ¶rsel seГ§вЂ¦")};
+            dialog(tr("Custom image", "Г–zel gГ¶rsel"))
+                    .setItems(opts, (d, which) -> {
+                        if (enabled) {
+                            if (which == 0) pickCustomLockWallpaper();
+                            else {
+                                Scenes.toggleLockScene(this, cid);
+                                rebuildMainRows();
+                            }
+                        } else {
+                            if (which == 0) {
+                                Scenes.enableLockScene(this, cid, true);
+                                rebuildMainRows();
+                            } else {
+                                pickCustomLockWallpaper();
+                            }
+                        }
+                    })
+                    .show();
+        });
+        r.setOnLongClickListener(view -> {
+            pickCustomLockWallpaper();
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void pickLockFolderShuffle() {
+        CustomMedia.showFolderPicker(
+                this,
+                CustomMedia.SCOPE_LOCK,
+                tr("Choose Lock Screen folder to shuffle", "KarД±ЕџtД±rД±lacak Kilit EkranД± klasГ¶rГјnГј seГ§in"),
+                dir -> {
+                    SCENE_THUMB_CACHE.remove("folder_lock");
+                    Scenes.enableLockScene(this, Scenes.LOCK_FOLDER_SHUFFLE_ID, true);
+                    rebuildMainRows();
+                    showStatusMsg(tr("Lock Screen folder shuffle enabled: " + dir.getName(),
+                            "Kilit EkranД± klasГ¶r karД±ЕџtД±rma etkinleЕџtirildi: " + dir.getName()));
+                });
+    }
+
+    private void lockFolderShuffleRow() {
+        final String fid = Scenes.LOCK_FOLDER_SHUFFLE_ID;
+        boolean hasFolder = CustomMedia.hasWallpaperShuffleFolder(this, CustomMedia.SCOPE_LOCK);
+        final String baseTitle = tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma");
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setLongClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (hasFolder) {
+            bindCustomThumbAsync(thumb, "folder_lock", tw * 2, th * 2,
+                    () -> CustomMedia.getNextShuffledFolderBitmap(this, CustomMedia.SCOPE_LOCK, tw * 2, th * 2, false));
+        } else {
+            thumb.setImageBitmap(buildPlaceholderThumb(tw * 2, th * 2));
+        }
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(baseTitle);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (hasFolder) {
+            THUMB_EXEC.execute(() -> {
+                String summary = CustomMedia.getWallpaperShuffleFolderSummary(this, CustomMedia.SCOPE_LOCK);
+                if (!summary.isEmpty()) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing()) l.setText(baseTitle + "  В·  " + summary);
+                    });
+                }
+            });
+        }
+
+        int cs = u(20);
+        ImageView check = new ImageView(this);
+        Runnable updateCheck = () -> {
+            boolean on = Scenes.isLockSceneEnabled(this, fid);
+            if (on) {
+                check.setImageBitmap(Glyphs.get("check_on", cs, Color.WHITE));
+            } else {
+                check.setImageBitmap(Glyphs.get(r.isFocused() ? "check_off_dark" : "check_off", cs, Color.WHITE));
+            }
+        };
+        updateCheck.run();
+        refreshers.add(updateCheck);
+        r.addView(check, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            updateCheck.run();
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+
+        r.setOnClickListener(view -> {
+            if (!CustomMedia.hasWallpaperShuffleFolder(this, CustomMedia.SCOPE_LOCK)) {
+                pickLockFolderShuffle();
+                return;
+            }
+            boolean enabled = Scenes.isLockSceneEnabled(this, fid);
+            String[] opts = enabled
+                    ? new String[]{tr("Choose folderвЂ¦", "KlasГ¶r seГ§вЂ¦"), tr("Turn off Folder shuffle", "KlasГ¶r karД±ЕџtД±rmayД± kapat")}
+                    : new String[]{tr("Turn on Folder shuffle", "KlasГ¶r karД±ЕџtД±rmayД± aГ§"), tr("Choose folderвЂ¦", "KlasГ¶r seГ§вЂ¦")};
+            dialog(tr("Folder shuffle", "KlasГ¶r karД±ЕџtД±rma"))
+                    .setItems(opts, (d, which) -> {
+                        if (enabled) {
+                            if (which == 0) pickLockFolderShuffle();
+                            else {
+                                Scenes.toggleLockScene(this, fid);
+                                rebuildMainRows();
+                            }
+                        } else {
+                            if (which == 0) {
+                                Scenes.enableLockScene(this, fid, true);
+                                rebuildMainRows();
+                            } else {
+                                pickLockFolderShuffle();
+                            }
+                        }
+                    })
+                    .show();
+        });
+        r.setOnLongClickListener(view -> {
+            pickLockFolderShuffle();
+            return true;
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    private void classicPhotoRow(String label, String assetPath, boolean checked, Runnable onClick) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setPadding(u(14), u(6), u(16), u(6));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        int tw = u(46), th = u(26);
+        ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bindAssetThumbAsync(thumb, assetPath, tw * 2, th * 2);
+        final float trad = u(5.5f);
+        thumb.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), trad);
+            }
+        });
+        thumb.setClipToOutline(true);
+        LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(tw, th);
+        thlp.rightMargin = u(12);
+        r.addView(thumb, thlp);
+
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int cs = u(17);
+        ImageView mark = new ImageView(this);
+        if (checked) {
+            mark.setImageBitmap(Glyphs.get("check", cs, Color.WHITE));
+        }
+        r.addView(mark, new LinearLayout.LayoutParams(cs, cs));
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            if (checked) {
+                mark.setImageBitmap(Glyphs.get("check", cs, has ? 0xFF111114 : Color.WHITE));
+            }
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+        r.setOnClickListener(view -> onClick.run());
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(40));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+    }
+
+    interface Value {
+        String get();
+    }
+
+    /** Standard value/cycle row (.srow in couch-tv): bold label on left, muted value on right. */
+    View row(String label, Value value, Runnable action) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setPadding(u(16), 0, u(16), 0);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView v = new TextView(this);
+        v.setTextColor(0x9EFFFFFF);
+        v.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(v, 14f);
+        v.setSingleLine(true);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.leftMargin = u(10);
+        r.addView(v, vlp);
+
+        Runnable refresh = () -> {
+            try {
+                v.setText(value.get());
+            } catch (Throwable ignored) {
+                v.setText("");
+            }
+        };
+        refresh.run();
+        refreshers.add(refresh);
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            v.setTextColor(has ? 0x99000000 : 0x9EFFFFFF);
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+        r.setOnClickListener(view -> {
+            action.run();
+            for (Runnable x : refreshers) x.run();
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(39));
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+        return r;
+    }
+
+    /** Double-line row: 1st line is bold title (e.g. key name), 2nd line is muted subtitle (e.g. remapped functions). */
+    View twoLineRow(String label, Value subValue, Runnable action) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setPadding(u(16), u(9), u(16), u(9));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(u(13));
+        bg.setColor(0x14FFFFFF);
+        r.setBackground(bg);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(0xEBF4F4F6);
+        l.setTypeface(Ui.font(this, "semibold"));
+        Ui.textSize(l, 14.5f);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(l);
+
+        TextView v = new TextView(this);
+        v.setTextColor(0x9EFFFFFF);
+        v.setTypeface(Ui.font(this, "regular"));
+        Ui.textSize(v, 11.5f);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = u(2);
+        texts.addView(v, vlp);
+
+        r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView chev = new TextView(this);
+        chev.setText("вЂє");
+        chev.setTextColor(0x9EFFFFFF);
+        chev.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(chev, 15f);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = u(10);
+        r.addView(chev, clp);
+
+        Runnable refresh = () -> {
+            try {
+                v.setText(subValue.get());
+            } catch (Throwable ignored) {
+                v.setText("");
+            }
+        };
+        refresh.run();
+        refreshers.add(refresh);
+
+        r.setOnFocusChangeListener((view, has) -> {
+            if (has) {
+                inRows = true;
+                updateSidebarStyles();
+                updateHintText(false);
+            }
+            bg.setColor(has ? Color.WHITE : 0x14FFFFFF);
+            l.setTextColor(has ? 0xFF111114 : 0xEBF4F4F6);
+            v.setTextColor(has ? 0x99000000 : 0x9EFFFFFF);
+            chev.setTextColor(has ? 0x99000000 : 0x9EFFFFFF);
+            view.animate().scaleX(has ? 1.02f : 1f).scaleY(has ? 1.02f : 1f)
+                    .setDuration(160).start();
+        });
+        r.setOnClickListener(view -> {
+            action.run();
+            for (Runnable x : refreshers) x.run();
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = u(5);
+        list.addView(r, lp);
+        return r;
+    }
+
+    /** Non-focusable info row (.srow.k-info in couch-tv). */
+    private void infoRow(String label, String val, String subText) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(u(14), u(5), u(14), u(5));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(0xB3FFFFFF);
+        l.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(l, 12.5f);
+        texts.addView(l);
+
+        if (subText != null && !subText.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(subText);
+            s.setTextColor(0x80FFFFFF);
+            s.setTypeface(Ui.font(this, "regular"));
+            Ui.textSize(s, 10.5f);
+            texts.addView(s);
+        }
+        r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (val != null && !val.isEmpty()) {
+            TextView v = new TextView(this);
+            v.setText(val);
+            v.setTextColor(0x9EFFFFFF);
+            v.setTypeface(Ui.font(this, "medium"));
+            Ui.textSize(v, 12.5f);
+            r.addView(v);
+        }
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = u(3);
+        list.addView(r, lp);
+    }
+
+    private void infoRowDynamic(String label, Value val, String subText) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(u(14), u(5), u(14), u(5));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(0xB3FFFFFF);
+        l.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(l, 12.5f);
+        texts.addView(l);
+
+        if (subText != null && !subText.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(subText);
+            s.setTextColor(0x80FFFFFF);
+            s.setTypeface(Ui.font(this, "regular"));
+            Ui.textSize(s, 10.5f);
+            texts.addView(s);
+        }
+        r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView v = new TextView(this);
+        v.setTextColor(0x9EFFFFFF);
+        v.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(v, 12.5f);
+        r.addView(v);
+
+        Runnable refresh = () -> {
+            try {
+                v.setText(val.get());
+            } catch (Throwable ignored) {
+                v.setText("");
+            }
+        };
+        refresh.run();
+        refreshers.add(refresh);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = u(3);
+        list.addView(r, lp);
+    }
+
+    private void infoNote(String note) {
+        TextView t = new TextView(this);
+        t.setText(note);
+        t.setTextColor(0x88FFFFFF);
+        t.setTypeface(Ui.font(this, "regular"));
+        Ui.textSize(t, 11.5f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = u(14);
+        lp.rightMargin = u(14);
+        lp.topMargin = u(6);
+        lp.bottomMargin = u(4);
+        list.addView(t, lp);
+    }
+
+    // ================================================================ Key Navigation
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent ev) {
+        MainActivity.navSound(this, ev);
+        int k = ev.getKeyCode();
+        boolean down = ev.getAction() == KeyEvent.ACTION_DOWN;
+
+        // TV remote: ensure a focus target exists when navigating with D-pad.
+        if (down && getCurrentFocus() == null
+                && (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN
+                || k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT
+                || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
+                || k == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            View first = findAdjacentFocusable(list, null, 1);
+            if (first != null) { first.requestFocus(); return true; }
+        }
+
+        // If a scene row is picked up for moving, Up/Down moves it in the scene list
+        if (liftedSceneId != null) {
+            if (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down) {
+                    moveLiftedScene(k == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
+                }
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) {
+                if (!down) {
+                    liftedSceneId = null;
+                    rebuildMainRows();
+                    focusSceneById(currentSection);
+                }
+                return true;
+            }
+        }
+
+        // Left / Back from the right pane returns focus to the active left sidebar item
+        if (inRows) {
+            if (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down) {
+                    int dir = (k == KeyEvent.KEYCODE_DPAD_UP) ? -1 : 1;
+                    View cur = getCurrentFocus();
+                    View next = findAdjacentFocusable(list, cur, dir);
+                    if (next != null) {
+                        next.requestFocus();
+                    } else if (dir > 0 && scroller != null && list != null) {
+                        scroller.smoothScrollTo(0, list.getBottom());
+                    } else if (dir < 0 && scroller != null) {
+                        scroller.smoothScrollTo(0, 0);
+                    }
+                }
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (down) {
+                    if (!closeSubMenu()) {
+                        View sideRow = sideRowViews.get(currentSection);
+                        if (sideRow != null) sideRow.requestFocus();
+                    }
+                }
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) {
+                if (!down) {
+                    if (!closeSubMenu()) {
+                        View sideRow = sideRowViews.get(currentSection);
+                        if (sideRow != null) sideRow.requestFocus();
+                    }
+                }
+                return true;
+            }
+        } else {
+            if (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down) {
+                    int dir = (k == KeyEvent.KEYCODE_DPAD_UP) ? -1 : 1;
+                    View cur = getCurrentFocus();
+                    View next = findAdjacentFocusable(sideList, cur, dir);
+                    if (next != null) {
+                        next.requestFocus();
+                    }
+                }
+                return true;
+            }
+            // In left sidebar: Right moves focus to the first focusable row on the right
+            if (k == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (down) focusFirstRow();
+                return true;
+            }
+        }
+
+        return super.dispatchKeyEvent(ev);
+    }
+
+    private View findAdjacentFocusable(ViewGroup container, View focused, int step) {
+        if (container == null || focused == null) return null;
+        int curIdx = -1;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child == focused || isDescendantOf(focused, child)) {
+                curIdx = i;
+                break;
+            }
+        }
+        if (curIdx < 0) return null;
+        for (int i = curIdx + step; i >= 0 && i < container.getChildCount(); i += step) {
+            View v = container.getChildAt(i);
+            if (v.getVisibility() == View.VISIBLE && v.isFocusable()) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private boolean isDescendantOf(View target, View potentialParent) {
+        if (!(potentialParent instanceof ViewGroup)) return false;
+        android.view.ViewParent p = target.getParent();
+        while (p != null) {
+            if (p == potentialParent) return true;
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    private void moveLiftedScene(int delta) {
+        if (liftedSceneId == null || Scenes.CUSTOM_ID.equals(liftedSceneId)) return;
+        List<String> order = new ArrayList<>();
+        for (String id : Scenes.getSceneOrder(this)) {
+            if (!Scenes.CUSTOM_ID.equals(id)) order.add(id);
+        }
+        int idx = order.indexOf(liftedSceneId);
+        int target = idx + delta;
+        if (idx < 0 || target < 0 || target >= order.size()) return;
+        String moved = order.remove(idx);
+        order.add(target, moved);
+        order.add(Scenes.CUSTOM_ID);
+        Scenes.setSceneOrder(this, order);
+        String keepLifted = liftedSceneId;
+        rebuildMainRows();
+        liftedSceneId = keepLifted;
+        focusSceneById(keepLifted);
+    }
+
+    private void focusSceneById(String sceneId) {
+        String tag = "scene:" + sceneId;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            if (tag.equals(v.getTag())) {
+                inRows = true;
+                v.requestFocus();
+                updateSidebarStyles();
+                return;
+            }
+        }
+        focusFirstRow();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (BUTTON_MAPPER.equals(currentSection)) {
+            rebuildMainRows();
+        } else {
+            refreshAll();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        CustomMedia.onActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    protected void onDestroy() {
+        ButtonMapper.captureListener = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        refreshAll();
+    }
+
+    void refreshAll() {
+        for (Runnable x : refreshers) x.run();
+    }
+
+    AlertDialog.Builder dialog(String title) {
+        return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title);
+    }
+
+    String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "2.1.5";
+        }
+    }
+
+    // ================================================================ Dialog Helpers
+
+    void searchCity() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setHint(tr("City name, e.g. Istanbul", "Ећehir adД±, Г¶rn. Д°stanbul"));
+        in.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        int pad = u(14);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(in);
+        AlertDialog dlg = dialog(tr("Choose City", "Ећehir SeГ§in"))
+                .setView(box)
+                .setPositiveButton(tr("Search", "Ara"), (d, w) -> {
+                    String q = in.getText().toString().trim();
+                    if (q.isEmpty()) return;
+                    showStatusMsg(tr("SearchingвЂ¦", "AranД±yorвЂ¦"));
+                    new Thread(() -> {
+                        List<Weather.Place> found;
+                        try {
+                            found = Weather.search(q);
+                        } catch (Exception e) {
+                            found = null;
+                        }
+                        List<Weather.Place> res = found;
+                        runOnUiThread(() -> showCities(q, res));
+                    }).start();
+                })
+                .setNegativeButton(tr("Cancel", "Д°ptal"), null)
+                .show();
+        Ui.setupDialogEditText(in, dlg);
+        in.requestFocus();
+    }
+
+    void showCities(String q, List<Weather.Place> res) {
+        if (isFinishing()) return;
+        showStatusMsg(null);
+        if (res == null) {
+            showStatusMsg(tr("Couldn't search. Check the internet connection.", "Arama yapД±lamadД±. Д°nternet baДџlantД±sД±nД± kontrol edin."));
+            return;
+        }
+        if (res.isEmpty()) {
+            showStatusMsg(tr("No place found for \u201c" + q + "\u201d.", "\u201c" + q + "\u201d iГ§in konum bulunamadД±."));
+            return;
+        }
+        String[] names = new String[res.size()];
+        for (int i = 0; i < names.length; i++) {
+            Weather.Place pl = res.get(i);
+            names[i] = pl.detail.isEmpty() ? pl.name : pl.name + "  В·  " + pl.detail;
+        }
+        dialog(tr("Matching places", "EЕџleЕџen konumlar")).setItems(names, (d, w) -> {
+            Weather.Place picked = res.get(w);
+            Weather.setPlace(this, picked);
+            rebuildMainRows();
+            focusFirstRow();
+            showStatusMsg(tr("Location set to " + picked.name + ".", "Konum " + picked.name + " olarak ayarlandД±."));
+        }).setNegativeButton(tr("Cancel", "Д°ptal"), null).show();
+    }
+
+    void showPresentInfo() {
+        if (!com.techgenius.tvoslauncher.present.Presenter.enabled(this)) {
+            Toast.makeText(this, tr("Turn on Presentation mode first", "Г–nce Sunum modunu aГ§Д±n"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.techgenius.tvoslauncher.present.Presenter.ensureRunning(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = u(16);
+        box.setPadding(pad, pad, pad, pad / 2);
+        ImageView qr = new ImageView(this);
+        qr.setImageBitmap(com.techgenius.tvoslauncher.present.Presenter.qr(u(110)));
+        qr.setBackgroundColor(Color.WHITE);
+        qr.setPadding(u(6), u(6), u(6), u(6));
+        box.addView(qr, new LinearLayout.LayoutParams(u(122), u(122)));
+        TextView info = new TextView(this);
+        String pin = com.techgenius.tvoslauncher.present.Presenter.pin(this);
+        info.setText(tr("Open on a phone or computer on the same Wi-Fi:\n\n", "AynД± Wi-Fi aДџД±ndaki telefon veya bilgisayarda aГ§Д±n:\n\n")
+                + com.techgenius.tvoslauncher.present.Presenter.address() + "\n\n"
+                + tr("Pairing code\n", "EЕџleЕџtirme kodu\n")
+                + pin.substring(0, 3) + " " + pin.substring(3));
+        info.setTextColor(Color.WHITE);
+        info.setTypeface(Ui.font(this, "medium"));
+        Ui.textSize(info, 14);
+        info.setPadding(u(18), 0, 0, 0);
+        box.addView(info);
+        dialog(tr("Send to this TV", "Bu TV'ye gГ¶nder")).setView(box).setPositiveButton(tr("Done", "Tamam"), null).show();
+    }
+}
