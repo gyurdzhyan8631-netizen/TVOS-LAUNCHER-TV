@@ -385,7 +385,7 @@ final class TiggoHome extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View logo = buildLogo();
-        layer.addView(logo, pos(m(1400), m(140), m(60), oy + m(24)));
+        layer.addView(logo, pos(m(1400), m(140), m(60), oy - m(2)));
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
         island = new DynamicIsland(host, m(100f) / 100f);
@@ -686,11 +686,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(168));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(212));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 120, true);
+            TextView tv = text("TCL", 150, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
@@ -709,8 +709,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int code = -1;
         try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
         wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(32), m(32));
-        wlp.leftMargin = m(8);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(46), m(46));
+        wlp.leftMargin = m(10);
         header.addView(wIcon, wlp);
         weatherIconHeader = wIcon;
 
