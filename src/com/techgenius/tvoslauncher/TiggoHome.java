@@ -203,6 +203,7 @@ final class TiggoHome extends FrameLayout {
     private View dockPulseTile;
     private View logoView;
     private TextView greetView;
+    private Weather.WeatherIconView weatherIconHeader;
     private TextView cellText;
     private List<MainActivity.AppEntry> dockPool = new ArrayList<>();
     private FrameLayout promoLayer;
@@ -396,14 +397,12 @@ final class TiggoHome extends FrameLayout {
 
         float ds = dockScale();
         float is = iconScale();
-        int dockW = Math.min(Math.round(w * 0.62f), m(1500));
+        int dockW = Math.min(Math.round(w * 0.72f), m(1500));
         int dockH = m(132 * ds);
         int dockTop = Math.max(m(560), h - dockH - m(60));
-        // the navigation island sits next to the dock; the pair is centred on the screen
-        int navW = m((3 * NavIsland.ITEM_W + 2 * NavIsland.SIDE_PAD) * ds);
-        int navGap = m(26 * ds);
-        dockW = Math.max(m(480), Math.min(dockW, w - 2 * m(48) - navGap - navW));
-        int dockLeft = (w - (dockW + navGap + navW)) / 2;
+        // dock centered (nav/hotkeys removed for TV)
+        dockW = Math.max(m(480), Math.min(dockW, w - 2 * m(48)));
+        int dockLeft = (w - dockW) / 2;
 
         // favourite apps now live in the "Приложения" widget; the old column is kept off screen
         slotCount = 12;
@@ -460,10 +459,7 @@ final class TiggoHome extends FrameLayout {
             layer.addView(dockWeather, dwLp);
             syncDockWeather();
         }
-        FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(navW, dockH, Gravity.TOP | Gravity.START);
-        navLp.leftMargin = dockLeft + dockW + navGap;
-        navLp.topMargin = dockTop;
-        layer.addView(buildNavIsland(), navLp);
+        // nav/hotkeys removed for TV
 
         editBar = buildEditBar();
         FrameLayout.LayoutParams ebLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(76),
@@ -688,85 +684,93 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     }
 
     private View buildLogo() {
-        FrameLayout header = new FrameLayout(host);
+        LinearLayout header = new LinearLayout(host);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         header.setClipChildren(false);
         header.setClipToPadding(false);
-        // the whole slot stays long-pressable even when both the logo and the greeting are hidden
         header.setClickable(true);
         header.setLongClickable(true);
-        header.setOnLongClickListener(v -> {
-            openLogoSheet();
-            return true;
-        });
+        header.setOnLongClickListener(v -> { openLogoSheet(); return true; });
 
-        boolean logoOn = host.prefs.getBoolean(PREF_LOGO_ON, true);
-        boolean greetOn = host.prefs.getBoolean(PREF_GREET_ON, false);
-        Bitmap logoBmp = assetBitmap("backgrounds/tiggo9_logo.png");
-        View logo;
+        Bitmap logoBmp = assetBitmap("branding/brand-tcl.png");
+        if (logoBmp == null) logoBmp = assetBitmap("backgrounds/tiggo9_logo.png");
         if (logoBmp != null) {
             ImageView iv = new ImageView(host);
-            iv.setScaleType(ImageView.ScaleType.FIT_START);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            logo = iv;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(46));
+            header.addView(iv, lp);
+            logoView = iv;
         } else {
-            logo = text("TIGGO 9", 38, true);
+            TextView tv = text("TCL", 38, true);
+            header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            logoView = tv;
         }
-        logo.setAlpha(logoOn && !greetOn ? 1f : 0f);
-        header.addView(logo, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        logoView = logo;
 
-        greetView = text(greetingText(), 38, true);
+        TextView sep = text("  |  ", 34, false);
+        sep.setAlpha(0.9f);
+        header.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        greetView = text(greetingLine(), 38, true);
         greetView.setSingleLine(true);
-        greetView.setLetterSpacing(0.05f);
+        greetView.setLetterSpacing(0.02f);
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        greetView.setAlpha(greetOn ? 1f : 0f);
-        header.addView(greetView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        header.addView(greetView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Weather.WeatherIconView wIcon = new Weather.WeatherIconView(host);
+        int code = -1;
+        try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
+        wIcon.setType(Weather.iconType(code));
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(44), m(44));
+        wlp.leftMargin = m(10);
+        header.addView(wIcon, wlp);
+        weatherIconHeader = wIcon;
+
+        if (logoView != null) logoView.setAlpha(1f);
+        greetView.setAlpha(1f);
         return header;
     }
-
     /** Time-of-day greeting shown instead of the TIGGO 9 wordmark. */
     private static String greetingText() {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        if (hour >= 5 && hour < 12) return TiggoText.t("ДОБРОЕ УТРО");
-        if (hour >= 12 && hour < 17) return TiggoText.t("ДОБРЫЙ ДЕНЬ");
-        if (hour >= 17 && hour < 23) return TiggoText.t("ДОБРЫЙ ВЕЧЕР");
-        return TiggoText.t("ДОБРОЙ НОЧИ");
+        if (hour >= 5 && hour < 12) return "Р”РѕР±СЂРѕРµ СѓС‚СЂРѕ";
+        if (hour >= 12 && hour < 17) return "Р”РѕР±СЂС‹Р№ РґРµРЅСЊ";
+        if (hour >= 17 && hour < 23) return "Р”РѕР±СЂС‹Р№ РІРµС‡РµСЂ";
+        return "Р”РѕР±СЂРѕР№ РЅРѕС‡Рё";
     }
 
+    private String greetingLine() {
+        String g = greetingText();
+        try {
+            Weather.Data wd = Weather.cached(host);
+            if (wd != null && wd.place != null && !wd.place.trim().isEmpty()) {
+                return g + " " + wd.place.trim();
+            }
+        } catch (Exception ignored) { }
+        return g;
+    }
     /** Keeps the greeting in step with the clock; called from the ticker. */
     private void updateGreeting() {
         if (greetView == null) return;
-        String next = greetingText();
+        String next = greetingLine();
         if (!next.contentEquals(greetView.getText())) greetView.setText(next);
-    }
-
-    /** Logo and greeting are mutually exclusive; the slot itself always listens for a long press. */
-    private void applyHeaderVisibility(boolean animate) {
-        boolean logoOn = host.prefs.getBoolean(PREF_LOGO_ON, true);
-        boolean greetOn = host.prefs.getBoolean(PREF_GREET_ON, false);
-        float logoA = logoOn && !greetOn ? 1f : 0f;
-        float greetA = greetOn ? 1f : 0f;
-        if (logoView != null) {
-            if (animate) {
-                logoView.animate().cancel();
-                logoView.animate().alpha(logoA).setDuration(200).start();
-            } else {
-                logoView.setAlpha(logoA);
-            }
+        if (weatherIconHeader != null) {
+            try { Weather.Data wd = Weather.cached(host); weatherIconHeader.setType(Weather.iconType(wd != null ? wd.code : -1)); } catch (Exception ignored) {}
         }
+    }
+    /** TV header: brand logo + greeting + city + weather icon always visible. */
+    private void applyHeaderVisibility(boolean animate) {
+        if (logoView != null) { logoView.animate().cancel(); logoView.setAlpha(1f); logoView.setVisibility(VISIBLE); }
         if (greetView != null) {
             updateGreeting();
-            if (animate) {
-                greetView.animate().cancel();
-                greetView.animate().alpha(greetA).setDuration(200).start();
-            } else {
-                greetView.setAlpha(greetA);
-            }
+            greetView.animate().cancel();
+            greetView.setAlpha(1f);
+            greetView.setVisibility(VISIBLE);
         }
+        if (weatherIconHeader != null) { weatherIconHeader.setAlpha(1f); weatherIconHeader.setVisibility(VISIBLE); }
     }
-
     /** Status icon: a tap opens the Control Center (like iOS), a long press the system page. */
     private ImageView statusButton(Bitmap bmp, View.OnClickListener click) {
         ImageView iv = iconView(bmp);
@@ -1226,20 +1230,12 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     private void updateDate() {
         if (dateView == null) return;
         try {
-            Locale ru = new Locale("ru");
-            String raw = new SimpleDateFormat("EEEE, d MMMM", ru).format(new Date());
-            String line = raw.isEmpty() ? raw : raw.substring(0, 1).toUpperCase(ru) + raw.substring(1);
-            Weather.Data d = Weather.enabled(host) ? Weather.cached(host) : null;
-            if (d != null) {
-                String place = d.place == null ? "" : d.place;
-                line += "  ·  " + (place.isEmpty() ? "" : place + " ") + (d.temp > 0 ? "+" : "") + d.temp + "°";
-            }
-            dateView.setText(line);
+            // TV: keep area under clock clean (no city/weather/date line)
+            dateView.setText("");
+            dateView.setVisibility(GONE);
         } catch (Throwable ignored) {
-            // keep the previous text
         }
     }
-
     @SuppressWarnings("deprecation")
     private void refreshStatus() {
         boolean vpn = false;

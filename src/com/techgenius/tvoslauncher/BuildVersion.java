@@ -1,9 +1,9 @@
-package com.techgenius.tvoslauncher;
+﻿package com.techgenius.tvoslauncher;
 
 /** Single source of the app version: build.sh / build.ps1 / CI read it from this file. */
 final class BuildVersion {
-    static final String NAME = "3.5.4-tv.2";
-    static final int CODE = 356;
+    static final String NAME = "3.5.4-tv.3";
+    static final int CODE = 357;
 
     private BuildVersion() {
     }
