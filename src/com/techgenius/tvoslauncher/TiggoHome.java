@@ -383,7 +383,7 @@ final class TiggoHome extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View logo = buildLogo();
-        layer.addView(logo, pos(m(440), m(60), m(60), oy + m(34)));
+        layer.addView(logo, pos(m(1100), m(130), m(60), oy + m(20)));
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
         island = new DynamicIsland(host, m(100f) / 100f);
@@ -700,20 +700,20 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(72));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(120));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 56, true);
+            TextView tv = text("TCL", 84, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
 
-        TextView sep = text("  |  ", 44, false);
+        TextView sep = text("  |  ", 62, false);
         sep.setAlpha(0.9f);
         header.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        greetView = text(greetingLine(), 46, true);
+        greetView = text(greetingLine(), 62, true);
         greetView.setSingleLine(true);
         greetView.setLetterSpacing(0.02f);
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -723,8 +723,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int code = -1;
         try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
         wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(56), m(56));
-        wlp.leftMargin = m(10);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(84), m(84));
+        wlp.leftMargin = m(14);
         header.addView(wIcon, wlp);
         weatherIconHeader = wIcon;
 
@@ -735,10 +735,10 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     /** Time-of-day greeting shown instead of the TIGGO 9 wordmark. */
     private static String greetingText() {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        if (hour >= 5 && hour < 12) return "Доброе утро";
-        if (hour >= 12 && hour < 17) return "Добрый день";
-        if (hour >= 17 && hour < 23) return "Добрый вечер";
-        return "Доброй ночи";
+        if (hour >= 5 && hour < 12) return "\u0414\u043E\u0431\u0440\u043E\u0435 \u0443\u0442\u0440\u043E";
+        if (hour >= 12 && hour < 17) return "\u0414\u043E\u0431\u0440\u044B\u0439 \u0434\u0435\u043D\u044C";
+        if (hour >= 17 && hour < 23) return "\u0414\u043E\u0431\u0440\u044B\u0439 \u0432\u0435\u0447\u0435\u0440";
+        return "\u0414\u043E\u0431\u0440\u043E\u0439 \u043D\u043E\u0447\u0438";
     }
 
     private String greetingLine() {
