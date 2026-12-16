@@ -1835,12 +1835,12 @@ public final class Scenes {
                 brandLogoTried = true;
                 try { brandLogoBmp = loadAssetBitmap(ctx, "branding/brand-tcl.png", 300, 120); } catch (Exception ignored) { brandLogoBmp = null; }
             }
-            float logoH = greetPx * 1.45f;
+            float logoH = greetPx * 2.2f;
             float logoW = 0f;
-            float gap = 10f * u;
+            float gap = 14f * u;
             float sepW = greetPaint.measureText("| ");
             float textWg = greetPaint.measureText(headerText);
-            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.35f) : 0f;
+            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.8f) : 0f;
             float iconGap = iconSz > 0 ? (8f * u) : 0f;
             if (brandLogoBmp != null && !brandLogoBmp.isRecycled() && brandLogoBmp.getHeight() > 0) {
                 logoW = logoH * ((float) brandLogoBmp.getWidth() / (float) brandLogoBmp.getHeight());
@@ -1893,10 +1893,10 @@ public final class Scenes {
 
         private static String buildGreetingOnly(Context c) {
             int hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
-            if (hr >= 5 && hr < 12)  return I18n.s(c, "Good morning", "Dobroe utro");
-            if (hr >= 12 && hr < 18) return I18n.s(c, "Good afternoon", "Dobryy den");
-            if (hr >= 18 && hr < 22) return I18n.s(c, "Good evening", "Dobryy vecher");
-            return I18n.s(c, "Good night", "Dobroy nochi");
+            if (hr >= 5 && hr < 12)  return I18n.s(c, "Good morning", "Доброе утро");
+            if (hr >= 12 && hr < 18) return I18n.s(c, "Good afternoon", "Добрый день");
+            if (hr >= 18 && hr < 22) return I18n.s(c, "Good evening", "Добрый вечер");
+            return I18n.s(c, "Good night", "Доброй ночи");
         }
 
         private static void drawWeatherIcon(Canvas cv, float left, float top, float size, int code) {

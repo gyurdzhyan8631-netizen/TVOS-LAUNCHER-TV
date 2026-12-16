@@ -700,20 +700,20 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(46));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(72));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 38, true);
+            TextView tv = text("TCL", 56, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
 
-        TextView sep = text("  |  ", 34, false);
+        TextView sep = text("  |  ", 44, false);
         sep.setAlpha(0.9f);
         header.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        greetView = text(greetingLine(), 38, true);
+        greetView = text(greetingLine(), 46, true);
         greetView.setSingleLine(true);
         greetView.setLetterSpacing(0.02f);
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -723,7 +723,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int code = -1;
         try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
         wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(44), m(44));
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(56), m(56));
         wlp.leftMargin = m(10);
         header.addView(wIcon, wlp);
         weatherIconHeader = wIcon;
@@ -735,10 +735,10 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     /** Time-of-day greeting shown instead of the TIGGO 9 wordmark. */
     private static String greetingText() {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        if (hour >= 5 && hour < 12) return "Р”РѕР±СЂРѕРµ СѓС‚СЂРѕ";
-        if (hour >= 12 && hour < 17) return "Р”РѕР±СЂС‹Р№ РґРµРЅСЊ";
-        if (hour >= 17 && hour < 23) return "Р”РѕР±СЂС‹Р№ РІРµС‡РµСЂ";
-        return "Р”РѕР±СЂРѕР№ РЅРѕС‡Рё";
+        if (hour >= 5 && hour < 12) return "Доброе утро";
+        if (hour >= 12 && hour < 17) return "Добрый день";
+        if (hour >= 17 && hour < 23) return "Добрый вечер";
+        return "Доброй ночи";
     }
 
     private String greetingLine() {
