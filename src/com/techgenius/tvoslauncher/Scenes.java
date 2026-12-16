@@ -1835,13 +1835,13 @@ public final class Scenes {
                 brandLogoTried = true;
                 try { brandLogoBmp = loadAssetBitmap(ctx, "branding/brand-tcl.png", 300, 120); } catch (Exception ignored) { brandLogoBmp = null; }
             }
-            float logoH = greetPx * 2.2f;
+            float logoH = greetPx * 3.4f;
             float logoW = 0f;
-            float gap = 14f * u;
+            float gap = 16f * u;
             float sepW = greetPaint.measureText("| ");
             float textWg = greetPaint.measureText(headerText);
-            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.8f) : 0f;
-            float iconGap = iconSz > 0 ? (8f * u) : 0f;
+            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.1f) : 0f;
+            float iconGap = iconSz > 0 ? (10f * u) : 0f;
             if (brandLogoBmp != null && !brandLogoBmp.isRecycled() && brandLogoBmp.getHeight() > 0) {
                 logoW = logoH * ((float) brandLogoBmp.getWidth() / (float) brandLogoBmp.getHeight());
             }

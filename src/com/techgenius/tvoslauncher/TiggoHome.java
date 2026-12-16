@@ -383,7 +383,7 @@ final class TiggoHome extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View logo = buildLogo();
-        layer.addView(logo, pos(m(1100), m(130), m(60), oy + m(20)));
+        layer.addView(logo, pos(m(1300), m(190), m(60), oy + m(8)));
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
         island = new DynamicIsland(host, m(100f) / 100f);
@@ -700,22 +700,22 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(120));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(170));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 84, true);
+            TextView tv = text("TCL", 96, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
 
-        TextView sep = text("  |  ", 62, false);
-        sep.setAlpha(0.9f);
+        TextView sep = text("  |  ", 34, false);
+        sep.setAlpha(0.70f);
         header.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        greetView = text(greetingLine(), 62, true);
+        greetView = text(greetingLine(), 30, true);
         greetView.setSingleLine(true);
-        greetView.setLetterSpacing(0.02f);
+        greetView.setLetterSpacing(0.01f);
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         header.addView(greetView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -723,8 +723,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int code = -1;
         try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
         wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(84), m(84));
-        wlp.leftMargin = m(14);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(38), m(38));
+        wlp.leftMargin = m(10);
         header.addView(wIcon, wlp);
         weatherIconHeader = wIcon;
 
