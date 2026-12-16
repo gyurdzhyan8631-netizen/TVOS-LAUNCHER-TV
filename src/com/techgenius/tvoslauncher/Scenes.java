@@ -955,6 +955,8 @@ public final class Scenes {
         private final Rect digitBounds = new Rect();
         private final RectF dstRect = new RectF();
         private final Matrix shaderMatrix = new Matrix();
+        private Bitmap brandLogoBmp;
+        private boolean brandLogoTried;
 
         private Bitmap lastNotifiedBg;
         private Bitmap cachedFrameBmp;
@@ -1811,63 +1813,65 @@ public final class Scenes {
                 drawCenterCrop(canvas, ls.fg, w, h);
             }
 
-            // 5. Line 1 (Greeting with person name) + Line 2 (Date & Weather) above the clock
+            // 5. Single header line: [logo] | Greeting City (weather icon)
             boolean darkDt = !classicClockOnlyMode && sp.darkDate;
-            String greeting = buildGreeting(ctx);
+            String greeting = buildGreetingOnly(ctx);
+            String city = "";
+            try {
+                Weather.Data wd = Weather.cached(ctx);
+                if (wd != null && wd.place != null) city = wd.place.trim();
+            } catch (Exception ignored) { }
+            String headerText = greeting + (city.isEmpty() ? "" : " " + city);
             greetPaint.setTextSize(greetPx);
             greetPaint.setLetterSpacing(0.015f);
             if (darkDt) {
-                greetPaint.setColor(Color.argb(185, 22, 32, 29));
+                greetPaint.setColor(Color.argb(225, 22, 32, 29));
                 greetPaint.clearShadowLayer();
             } else {
-                greetPaint.setColor(Color.argb(215, 240, 242, 248));
-                greetPaint.setShadowLayer(7f * u, 0f, 1.5f * u, Color.argb(135, 0, 0, 0));
+                greetPaint.setColor(Color.argb(246, 248, 248, 252));
+                greetPaint.setShadowLayer(8f * u, 0f, 1.5f * u, Color.argb(145, 0, 0, 0));
             }
-            float greetW = greetPaint.measureText(greeting);
-            float greetX;
+            if (!brandLogoTried) {
+                brandLogoTried = true;
+                try { brandLogoBmp = loadAssetBitmap(ctx, "branding/brand-tcl.png", 300, 120); } catch (Exception ignored) { brandLogoBmp = null; }
+            }
+            float logoH = greetPx * 1.45f;
+            float logoW = 0f;
+            float gap = 10f * u;
+            float sepW = greetPaint.measureText("| ");
+            float textWg = greetPaint.measureText(headerText);
+            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.35f) : 0f;
+            float iconGap = iconSz > 0 ? (8f * u) : 0f;
+            if (brandLogoBmp != null && !brandLogoBmp.isRecycled() && brandLogoBmp.getHeight() > 0) {
+                logoW = logoH * ((float) brandLogoBmp.getWidth() / (float) brandLogoBmp.getHeight());
+            }
+            float totalW = (logoW > 0 ? (logoW + gap + sepW) : 0f) + textWg + (iconSz > 0 ? (iconGap + iconSz) : 0f);
+            float startX;
             if (useUserClockPos) {
                 if (CLOCK_POS_LEFT.equals(activeClockPos)) {
-                    greetX = 52f * u;
+                    startX = 52f * u;
                 } else if (CLOCK_POS_RIGHT.equals(activeClockPos)) {
-                    greetX = w - greetW - (52f * u);
+                    startX = w - totalW - (52f * u);
                 } else {
-                    greetX = (w - greetW) * 0.5f;
+                    startX = (w - totalW) * 0.5f;
                 }
             } else {
-                greetX = sp.leftAlign ? (sp.dateLeftU * u) : ((w - greetW) * 0.5f);
+                startX = sp.leftAlign ? (sp.dateLeftU * u) : ((w - totalW) * 0.5f);
             }
-            canvas.drawText(greeting, greetX, greetBaselineY, greetPaint);
-
-            String dateStr = I18n.formatSceneDate(ctx, new Date());
-            String fullHeader = dateStr;
-            if (weatherTemp != null && !weatherTemp.isEmpty()) {
-                String wxDesc = weatherDesc != null && !weatherDesc.isEmpty()
-                        ? " " + I18n.t(ctx, weatherDesc) : "";
-                fullHeader = dateStr + "   ·   " + weatherTemp + wxDesc;
+            float x = startX;
+            if (logoW > 0 && brandLogoBmp != null && !brandLogoBmp.isRecycled()) {
+                float logoTop = greetBaselineY - logoH * 0.82f;
+                dstRect.set(x, logoTop, x + logoW, logoTop + logoH);
+                canvas.drawBitmap(brandLogoBmp, null, dstRect, bmpPaint);
+                x += logoW + gap;
+                canvas.drawText("| ", x, greetBaselineY, greetPaint);
+                x += sepW;
             }
-            datePaint.setTextSize(datePx);
-            datePaint.setLetterSpacing(0.01f);
-            if (darkDt) {
-                datePaint.setColor(Color.argb(225, 22, 32, 29));
-                datePaint.clearShadowLayer();
-            } else {
-                datePaint.setColor(Color.argb(246, 248, 248, 252));
-                datePaint.setShadowLayer(8f * u, 0f, 1.5f * u, Color.argb(145, 0, 0, 0));
+            canvas.drawText(headerText, x, greetBaselineY, greetPaint);
+            x += textWg;
+            if (iconSz > 0) {
+                drawWeatherIcon(canvas, x + iconGap, greetBaselineY - iconSz * 0.82f, iconSz, weatherCode);
             }
-            float dateW = datePaint.measureText(fullHeader);
-            float dateX;
-            if (useUserClockPos) {
-                if (CLOCK_POS_LEFT.equals(activeClockPos)) {
-                    dateX = 52f * u;
-                } else if (CLOCK_POS_RIGHT.equals(activeClockPos)) {
-                    dateX = w - dateW - (52f * u);
-                } else {
-                    dateX = (w - dateW) * 0.5f;
-                }
-            } else {
-                dateX = sp.leftAlign ? (sp.dateLeftU * u) : ((w - dateW) * 0.5f);
-            }
-            canvas.drawText(fullHeader, dateX, dateBaselineY, datePaint);
 
             if (layerSave) {
                 canvas.restore();
@@ -1875,29 +1879,62 @@ public final class Scenes {
         }
 
         private static String buildGreeting(Context c) {
-            int hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
-            String greet;
-            if (hr >= 5 && hr < 12) {
-                greet = I18n.s(c, "Good morning", "Günaydın");
-            } else if (hr >= 12 && hr < 18) {
-                greet = I18n.s(c, "Good afternoon", "İyi günler");
-            } else if (hr >= 18 && hr < 22) {
-                greet = I18n.s(c, "Good evening", "İyi akşamlar");
-            } else {
-                greet = I18n.s(c, "Good night", "İyi geceler");
-            }
+            // keep name for cache/identity, but header uses buildGreetingOnly()
+            String greet = buildGreetingOnly(c);
             try {
                 Profiles.Profile cur = Profiles.current(c);
                 if (cur != null && cur.name != null) {
                     String name = I18n.profileName(c, cur.name).trim();
-                    if (!name.isEmpty()) {
-                        return greet + ", " + name;
-                    }
+                    if (!name.isEmpty()) return greet + ", " + name;
                 }
             } catch (Exception ignored) { }
             return greet;
         }
 
+        private static String buildGreetingOnly(Context c) {
+            int hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+            if (hr >= 5 && hr < 12)  return I18n.s(c, "Good morning", "Dobroe utro");
+            if (hr >= 12 && hr < 18) return I18n.s(c, "Good afternoon", "Dobryy den");
+            if (hr >= 18 && hr < 22) return I18n.s(c, "Good evening", "Dobryy vecher");
+            return I18n.s(c, "Good night", "Dobroy nochi");
+        }
+
+        private static void drawWeatherIcon(Canvas cv, float left, float top, float size, int code) {
+            int type = Weather.iconType(code);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            float cx = left + size * 0.5f;
+            float cy = top + size * 0.52f;
+            float r = size * 0.26f;
+            p.setStyle(Paint.Style.FILL);
+            if (type == Weather.ICON_SUN) {
+                p.setColor(0xFFFFCC00);
+                cv.drawCircle(cx, cy, r * 1.15f, p);
+            } else if (type == Weather.ICON_PARTLY) {
+                p.setColor(0xFFFFCC00);
+                cv.drawCircle(cx - r * 0.35f, cy - r * 0.25f, r * 0.85f, p);
+                p.setColor(0xFFE5E7EB);
+                cv.drawRoundRect(cx - r * 0.9f, cy - r * 0.1f, cx + r * 1.1f, cy + r * 0.85f, r * 0.5f, r * 0.5f, p);
+            } else {
+                p.setColor(type == Weather.ICON_STORM ? 0xFF9CA3AF : 0xFFE5E7EB);
+                cv.drawRoundRect(cx - r * 1.05f, cy - r * 0.45f, cx + r * 1.05f, cy + r * 0.45f, r * 0.5f, r * 0.5f, p);
+                cv.drawCircle(cx - r * 0.3f, cy - r * 0.35f, r * 0.55f, p);
+                cv.drawCircle(cx + r * 0.3f, cy - r * 0.25f, r * 0.45f, p);
+                if (type == Weather.ICON_RAIN || type == Weather.ICON_STORM) {
+                    p.setColor(type == Weather.ICON_STORM ? 0xFFFBBF24 : 0xFF38BDF8);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(Math.max(1.5f, r * 0.18f));
+                    cv.drawLine(cx - r * 0.4f, cy + r * 0.55f, cx - r * 0.55f, cy + r * 1.0f, p);
+                    cv.drawLine(cx + r * 0.1f, cy + r * 0.55f, cx - r * 0.05f, cy + r * 1.0f, p);
+                    cv.drawLine(cx + r * 0.6f, cy + r * 0.55f, cx + r * 0.45f, cy + r * 1.0f, p);
+                } else if (type == Weather.ICON_SNOW) {
+                    p.setColor(0xFFFFFFFF);
+                    p.setStyle(Paint.Style.FILL);
+                    cv.drawCircle(cx - r * 0.4f, cy + r * 0.78f, r * 0.15f, p);
+                    cv.drawCircle(cx + r * 0.1f, cy + r * 0.82f, r * 0.15f, p);
+                    cv.drawCircle(cx + r * 0.6f, cy + r * 0.78f, r * 0.15f, p);
+                }
+            }
+        }
         private final android.graphics.Path duoClockPath = new android.graphics.Path();
         private final android.graphics.Path duoSubPath = new android.graphics.Path();
         private final android.graphics.Path duoCharPath = new android.graphics.Path();
