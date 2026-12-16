@@ -1821,7 +1821,7 @@ public final class Scenes {
                 Weather.Data wd = Weather.cached(ctx);
                 if (wd != null && wd.place != null) city = wd.place.trim();
             } catch (Exception ignored) { }
-            String headerText = greeting + (city.isEmpty() ? "" : " " + city);
+            String cityUp = city.isEmpty() ? "" : city.toUpperCase(java.util.Locale.getDefault()); String headerText = greeting + (cityUp.isEmpty() ? "" : " | " + cityUp);
             greetPaint.setTextSize(greetPx);
             greetPaint.setLetterSpacing(0.015f);
             if (darkDt) {
@@ -1835,12 +1835,12 @@ public final class Scenes {
                 brandLogoTried = true;
                 try { brandLogoBmp = loadAssetBitmap(ctx, "branding/brand-tcl.png", 300, 120); } catch (Exception ignored) { brandLogoBmp = null; }
             }
-            float logoH = greetPx * 3.4f;
+            float logoH = greetPx * 6.0f;
             float logoW = 0f;
             float gap = 16f * u;
             float sepW = greetPaint.measureText("| ");
             float textWg = greetPaint.measureText(headerText);
-            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.1f) : 0f;
+            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.0f) : 0f;
             float iconGap = iconSz > 0 ? (10f * u) : 0f;
             if (brandLogoBmp != null && !brandLogoBmp.isRecycled() && brandLogoBmp.getHeight() > 0) {
                 logoW = logoH * ((float) brandLogoBmp.getWidth() / (float) brandLogoBmp.getHeight());
@@ -1893,10 +1893,10 @@ public final class Scenes {
 
         private static String buildGreetingOnly(Context c) {
             int hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
-            if (hr >= 5 && hr < 12)  return I18n.s(c, "Good morning", "Доброе утро");
-            if (hr >= 12 && hr < 18) return I18n.s(c, "Good afternoon", "Добрый день");
-            if (hr >= 18 && hr < 22) return I18n.s(c, "Good evening", "Добрый вечер");
-            return I18n.s(c, "Good night", "Доброй ночи");
+            if (hr >= 5 && hr < 12)  return I18n.s(c, "GOOD MORNING", "\\u0414\\u041E\\u0411\\u0420\\u041E\\u0415 \\u0423\\u0422\\u0420\\u041E");
+            if (hr >= 12 && hr < 18) return I18n.s(c, "GOOD AFTERNOON", "\\u0414\\u041E\\u0411\\u0420\\u042B\\u0419 \\u0414\\u0415\\u041D\\u042C");
+            if (hr >= 18 && hr < 22) return I18n.s(c, "GOOD EVENING", "\\u0414\\u041E\\u0411\\u0420\\u042B\\u0419 \\u0412\\u0415\\u0427\\u0415\\u0420");
+            return I18n.s(c, "GOOD NIGHT", "\\u0414\\u041E\\u0411\\u0420\\u041E\\u0419 \\u041D\\u041E\\u0427\\u0418");
         }
 
         private static void drawWeatherIcon(Canvas cv, float left, float top, float size, int code) {

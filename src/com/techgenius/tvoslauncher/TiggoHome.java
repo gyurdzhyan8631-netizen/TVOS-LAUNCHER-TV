@@ -383,7 +383,7 @@ final class TiggoHome extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View logo = buildLogo();
-        layer.addView(logo, pos(m(1300), m(190), m(60), oy + m(8)));
+        layer.addView(logo, pos(m(1600), m(560), m(60), oy + m(0)));
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
         island = new DynamicIsland(host, m(100f) / 100f);
@@ -700,11 +700,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(170));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(510));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 96, true);
+            TextView tv = text("TCL", 220, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
@@ -723,8 +723,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int code = -1;
         try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
         wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(38), m(38));
-        wlp.leftMargin = m(10);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(40), m(40));
+        wlp.leftMargin = m(12);
         header.addView(wIcon, wlp);
         weatherIconHeader = wIcon;
 
@@ -746,11 +746,12 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         try {
             Weather.Data wd = Weather.cached(host);
             if (wd != null && wd.place != null && !wd.place.trim().isEmpty()) {
-                return g + " " + wd.place.trim();
+                return g + " | " + wd.place.trim().toUpperCase(java.util.Locale.getDefault());
             }
         } catch (Exception ignored) { }
         return g;
     }
+
     /** Keeps the greeting in step with the clock; called from the ticker. */
     private void updateGreeting() {
         if (greetView == null) return;
