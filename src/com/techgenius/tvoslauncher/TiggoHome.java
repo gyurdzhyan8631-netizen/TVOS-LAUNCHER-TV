@@ -301,7 +301,9 @@ final class TiggoHome extends FrameLayout {
         this.side = Math.round(w * 0.029f);
         this.oy = Math.max(0, (h - Math.round(941 * this.k)) / 2);
 
-        setFocusable(false);
+        setFocusable(true);
+        setFocusableInTouchMode(false);
+        setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         setClipChildren(false);
         setClipToPadding(false);
         setBackgroundColor(Color.TRANSPARENT);
@@ -2300,7 +2302,71 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             return true;
         });
         slot.setContentDescription(labelText);
+
+        // TV remote: every dock tile is a D-pad focus target with a clearly visible ring.
+        slot.setFocusable(true);
+        slot.setFocusableInTouchMode(false);
+        slot.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) {
+                tile.setBackground(ring);
+                showDockTip(tile, labelText);
+            } else {
+                tile.setBackground(rippleOnly(m(26 * ds)));
+                hideDockTip();
+            }
+        });
         return slot;
+    }
+
+    /** Give the TV remote a first visible target on the dock. */
+    public void focusFirstDock() {
+        focusDockSlot(0);
+    }
+
+    private void focusDockSlot(int index) {
+        if (dockSlots == null) return;
+        View v = dockSlots.getChildAt(Math.max(0, Math.min(index, dockSlots.getChildCount() - 1)));
+        if (v == null) return;
+        v.requestFocus(); // HorizontalScrollView scrolls the focused tile into view itself
+    }
+
+    /**
+     * D-pad / OK handling for the Tiggo home layer. Returns true when the key was consumed.
+     * Called by MainActivity only when no dialog / search / scene layer is active.
+     */
+    public boolean dispatchRemoteKey(KeyEvent ev) {
+        if (ev == null || dockSlots == null) return false;
+        int k = ev.getKeyCode();
+        boolean down = ev.getAction() == KeyEvent.ACTION_DOWN;
+        boolean isDpad = (k >= KeyEvent.KEYCODE_DPAD_UP && k <= KeyEvent.KEYCODE_DPAD_RIGHT)
+                || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
+                || k == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        if (!isDpad) return false;
+
+        View cur = host != null ? host.getCurrentFocus() : null;
+        if (cur == null || cur == this || !dockSlots.isShown()) {
+            if (!down) return true;
+            boolean back = (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_UP);
+            focusDockSlot(back ? dockSlots.getChildCount() - 1 : 0);
+            return true;
+        }
+
+        int idx = -1;
+        for (int i = 0; i < dockSlots.getChildCount(); i++) {
+            if (dockSlots.getChildAt(i) == cur) { idx = i; break; }
+        }
+        if (idx < 0) return false; // other widgets (e.g. search) keep their own focus
+        if (!down) return true;
+
+        if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
+                || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            cur.performClick();
+            return true;
+        }
+        boolean back = (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_UP);
+        int next = idx + (back ? -1 : 1);
+        if (next >= 0 && next < dockSlots.getChildCount()) focusDockSlot(next);
+        return true;
     }
 
     private MainActivity.AppEntry chosenDockApp(int slot) {

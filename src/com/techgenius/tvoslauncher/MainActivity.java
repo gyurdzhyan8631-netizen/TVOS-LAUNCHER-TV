@@ -3753,8 +3753,8 @@ public class MainActivity extends Activity {
                     || dk == KeyEvent.KEYCODE_DPAD_CENTER || dk == KeyEvent.KEYCODE_ENTER
                     || dk == KeyEvent.KEYCODE_NUMPAD_ENTER;
             if (isDpad && getCurrentFocus() == null && tiggoHome != null) {
-                // Ensure there is always a visible focus target for TV remotes.
-                try { tiggoHome.requestFocus(); } catch (Throwable ignored) {}
+                // Put the first press on a real, visible dock tile instead of the root view.
+                try { tiggoHome.focusFirstDock(); } catch (Throwable ignored) {}
             }
         }
         if (tiggoHome != null && tiggoHome.isAllAppsOpen()) {
@@ -3864,6 +3864,8 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+        // Tiggo home layer: D-pad moves the visible dock focus, OK clicks the tile.
+        if (tiggoHome != null && tiggoHome.dispatchRemoteKey(ev)) return true;
         return super.dispatchKeyEvent(ev);
     }
 
