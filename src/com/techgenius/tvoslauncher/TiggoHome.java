@@ -735,10 +735,10 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     /** Time-of-day greeting shown instead of the TIGGO 9 wordmark. */
     private static String greetingText() {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        if (hour >= 5 && hour < 12) return "\u0414\u043E\u0431\u0440\u043E\u0435 \u0443\u0442\u0440\u043E";
-        if (hour >= 12 && hour < 17) return "\u0414\u043E\u0431\u0440\u044B\u0439 \u0434\u0435\u043D\u044C";
-        if (hour >= 17 && hour < 23) return "\u0414\u043E\u0431\u0440\u044B\u0439 \u0432\u0435\u0447\u0435\u0440";
-        return "\u0414\u043E\u0431\u0440\u043E\u0439 \u043D\u043E\u0447\u0438";
+        if (hour >= 5 && hour < 12) return "\u0414\u041E\u0411\u0420\u041E\u0415 \u0423\u0422\u0420\u041E";
+        if (hour >= 12 && hour < 17) return "\u0414\u041E\u0411\u0420\u042B\u0419 \u0414\u0415\u041D\u042C";
+        if (hour >= 17 && hour < 23) return "\u0414\u041E\u0411\u0420\u042B\u0419 \u0412\u0415\u0427\u0415\u0420";
+        return "\u0414\u041E\u0411\u0420\u041E\u0419 \u041D\u041E\u0427\u0418";
     }
 
     private String greetingLine() {
