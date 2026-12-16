@@ -383,7 +383,7 @@ final class TiggoHome extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View logo = buildLogo();
-        layer.addView(logo, pos(m(1600), m(560), m(60), oy + m(0)));
+        layer.addView(logo, pos(m(1100), m(170), m(60), oy + m(34)));
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
         island = new DynamicIsland(host, m(100f) / 100f);
@@ -700,20 +700,20 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(510));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(150));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 220, true);
+            TextView tv = text("TCL", 96, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
 
-        TextView sep = text("  |  ", 34, false);
+        TextView sep = text("  |  ", 28, false);
         sep.setAlpha(0.70f);
         header.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        greetView = text(greetingLine(), 30, true);
+        greetView = text(greetingLine(), 28, true);
         greetView.setSingleLine(true);
         greetView.setLetterSpacing(0.01f);
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -723,7 +723,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int code = -1;
         try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
         wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(40), m(40));
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(34), m(34));
         wlp.leftMargin = m(12);
         header.addView(wIcon, wlp);
         weatherIconHeader = wIcon;

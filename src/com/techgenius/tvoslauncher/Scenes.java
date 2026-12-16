@@ -1835,7 +1835,7 @@ public final class Scenes {
                 brandLogoTried = true;
                 try { brandLogoBmp = loadAssetBitmap(ctx, "branding/brand-tcl.png", 300, 120); } catch (Exception ignored) { brandLogoBmp = null; }
             }
-            float logoH = greetPx * 6.0f;
+            float logoH = greetPx * 3.2f;
             float logoW = 0f;
             float gap = 16f * u;
             float sepW = greetPaint.measureText("| ");
