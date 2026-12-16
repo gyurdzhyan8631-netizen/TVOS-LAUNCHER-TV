@@ -412,7 +412,7 @@ final class TiggoHome extends FrameLayout {
         appStrip.setOrientation(LinearLayout.VERTICAL);
         widgetCol = null;
 
-        // page 1: the live sky; page 2: the big clock (in the wallpaper layer) and the widget board
+        // TV: single page only (no second screen).
         boolean skyOn = host.prefs.getBoolean(PREF_SKY_ON, true);
         sky = null;
         if (skyOn) pager.addView(buildSkyPage());
@@ -423,26 +423,11 @@ final class TiggoHome extends FrameLayout {
             sky.setSceneLift(Math.max(0, shore - dockTop + m(48)));
             sky.setDockTop(dockTop);
         }
-        FrameLayout boardHost = new FrameLayout(host);
-        boardHost.setClipChildren(false);
-        int ts = clockSize();
-        int boardTop = oy + m(113f - 0.2167f * ts + ts * 0.94f + 22f);  // just under the digits
-        int boardBottom = dockTop - m(58);
-        if (boardBottom - boardTop < m(220)) boardTop = boardBottom - m(220);
-        board = new WidgetBoard(host, host.prefs, boardFactory, k);
-        boardHost.addView(board, pos(w - 2 * m(52), boardBottom - boardTop, m(52), boardTop));
-        pager.addView(boardHost);
-        boardPage = pager.getChildCount() - 1;
+        board = null;
+        boardPage = 0;
         pager.setListener(pagerListener);
 
-        dots = new PageDots(host, pager.getChildCount());
-        dots.setOnClickListener(v -> pager.setPage(pager.current() == 0 ? pager.getChildCount() - 1 : 0, true));
-        FrameLayout.LayoutParams dotsLp = new FrameLayout.LayoutParams(m(150), m(40),
-                Gravity.TOP | Gravity.START);
-        dotsLp.leftMargin = dockLeft + (dockW - m(150)) / 2;
-        dotsLp.topMargin = dockTop - m(50);
-        layer.addView(dots, dotsLp);
-        if (pager.getChildCount() < 2) dots.setVisibility(GONE);
+        dots = null;
 
         FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(dockW, dockH, Gravity.TOP | Gravity.START);
         dockLp.leftMargin = dockLeft;
@@ -513,7 +498,6 @@ final class TiggoHome extends FrameLayout {
         }
         if (host.prefs.getBoolean(PREF_BOARD_EDIT, false) && board != null) {
             host.prefs.edit().putBoolean(PREF_BOARD_EDIT, false).apply();
-            pager.setPage(boardPage, false);
             board.setEditing(true);
         }
         if (host.prefs.getBoolean("tiggo9_play_promo", false)) {
@@ -702,11 +686,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setAdjustViewBounds(true);
             iv.setImageBitmap(logoBmp);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(128));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, m(168));
             header.addView(iv, lp);
             logoView = iv;
         } else {
-            TextView tv = text("TCL", 96, true);
+            TextView tv = text("TCL", 120, true);
             header.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             logoView = tv;
         }
@@ -2274,11 +2258,14 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         tile.addView(icon, new FrameLayout.LayoutParams(m(86 * ds), m(86 * ds), Gravity.CENTER));
         slot.addView(tile, lp(m(98 * ds), m(98 * ds)));
 
-        // while pressed: white ring around the icon and its name above (like the reference)
+        // while pressed/focused: transparent glass capsule matching the icon shape
         final GradientDrawable ring = new GradientDrawable();
-        ring.setColor(0x00000000);
+        ring.setColor(0x2EFFFFFF);
         ring.setCornerRadius(m(26 * ds));
-        ring.setStroke(Math.max(2, m(3)), 0xFFFFFFFF);
+        ring.setStroke(Math.max(2, m(2)), 0xB3FFFFFF);
+        ring.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        ring.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+        ring.setColors(new int[]{0x55FFFFFF, 0x1AFFFFFF, 0x33FFFFFF});
         slot.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -2287,8 +2274,13 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    tile.setBackground(rippleOnly(m(26 * ds)));
-                    hideDockTip();
+                    if (v.isFocused()) {
+                        tile.setBackground(ring);
+                        showDockTip(tile, labelText);
+                    } else {
+                        tile.setBackground(rippleOnly(m(26 * ds)));
+                        hideDockTip();
+                    }
                     break;
                 default:
                     break;
@@ -4615,8 +4607,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     };
 
     private void startBoardEdit() {
+        // TV: second screen/board removed
         if (board == null || pager == null) return;
-        pager.setPage(boardPage, true);
         board.setEditing(true);
     }
 
