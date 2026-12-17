@@ -705,14 +705,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         header.addView(greetView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        Weather.WeatherIconView wIcon = new Weather.WeatherIconView(host);
-        int code = -1;
-        try { Weather.Data wd = Weather.cached(host); if (wd != null) code = wd.code; } catch (Exception ignored) {}
-        wIcon.setType(Weather.iconType(code));
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(m(46), m(46));
-        wlp.leftMargin = m(10);
-        header.addView(wIcon, wlp);
-        weatherIconHeader = wIcon;
+        // TV header: no city and no weather icon, just the brand and greeting.
+        weatherIconHeader = null;
 
         if (logoView != null) logoView.setAlpha(1f);
         greetView.setAlpha(1f);

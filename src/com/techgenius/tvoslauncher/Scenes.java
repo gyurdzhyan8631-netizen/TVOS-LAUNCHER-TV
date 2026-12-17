@@ -1834,12 +1834,10 @@ public final class Scenes {
             float gap = 16f * u;
             float sepW = greetPaint.measureText("| ");
             float textWg = greetPaint.measureText(headerText);
-            float iconSz = (weatherCode >= 0 && !lockScreenMode) ? (greetPx * 1.0f) : 0f;
-            float iconGap = iconSz > 0 ? (10f * u) : 0f;
             if (brandLogoBmp != null && !brandLogoBmp.isRecycled() && brandLogoBmp.getHeight() > 0) {
                 logoW = logoH * ((float) brandLogoBmp.getWidth() / (float) brandLogoBmp.getHeight());
             }
-            float totalW = (logoW > 0 ? (logoW + gap + sepW) : 0f) + textWg + (iconSz > 0 ? (iconGap + iconSz) : 0f);
+            float totalW = (logoW > 0 ? (logoW + gap + sepW) : 0f) + textWg;
             float startX;
             if (useUserClockPos) {
                 if (CLOCK_POS_LEFT.equals(activeClockPos)) {
@@ -1862,10 +1860,6 @@ public final class Scenes {
                 x += sepW;
             }
             canvas.drawText(headerText, x, greetBaselineY, greetPaint);
-            x += textWg;
-            if (iconSz > 0) {
-                drawWeatherIcon(canvas, x + iconGap, greetBaselineY - iconSz * 0.82f, iconSz, weatherCode);
-            }
 
             if (layerSave) {
                 canvas.restore();
