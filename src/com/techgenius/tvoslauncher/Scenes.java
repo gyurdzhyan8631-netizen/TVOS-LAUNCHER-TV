@@ -1815,13 +1815,7 @@ public final class Scenes {
 
             // 5. Single header line: [logo] | Greeting City (weather icon)
             boolean darkDt = !classicClockOnlyMode && sp.darkDate;
-            String greeting = buildGreetingOnly(ctx);
-            String city = "";
-            try {
-                Weather.Data wd = Weather.cached(ctx);
-                if (wd != null && wd.place != null) city = wd.place.trim();
-            } catch (Exception ignored) { }
-            String cityUp = city.isEmpty() ? "" : city.toUpperCase(java.util.Locale.getDefault()); String headerText = greeting + (cityUp.isEmpty() ? "" : " | " + cityUp);
+            String headerText = buildGreetingOnly(ctx);
             greetPaint.setTextSize(greetPx);
             greetPaint.setLetterSpacing(0.015f);
             if (darkDt) {

@@ -728,14 +728,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     }
 
     private String greetingLine() {
-        String g = greetingText();
-        try {
-            Weather.Data wd = Weather.cached(host);
-            if (wd != null && wd.place != null && !wd.place.trim().isEmpty()) {
-                return g + " | " + wd.place.trim().toUpperCase(java.util.Locale.getDefault());
-            }
-        } catch (Exception ignored) { }
-        return g;
+        return greetingText();
     }
 
     /** Keeps the greeting in step with the clock; called from the ticker. */
