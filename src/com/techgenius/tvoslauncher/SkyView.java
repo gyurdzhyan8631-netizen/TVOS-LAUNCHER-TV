@@ -12,7 +12,9 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.View;
+import android.view.WindowManager;
 
 import java.util.Calendar;
 import java.util.Random;
@@ -196,6 +198,7 @@ final class SkyView extends View {
     /** -1 follows the real sun, otherwise {@link TiggoTheme#THEME_DAY}, DAWN or NIGHT. */
     private int forced = -1;
     private boolean animate = true;
+    private float refreshHz = 60f;
     private boolean running;
     private int motion = MOTION_NORMAL;
     private int wind = 8;
@@ -255,6 +258,11 @@ final class SkyView extends View {
 
     SkyView(Context c) {
         super(c);
+        try {
+            Display d = ((WindowManager) c.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
+            float hz = d.getRefreshRate();
+            if (hz >= 45f && hz <= 165f) refreshHz = hz;
+        } catch (Throwable ignored) { }
         drop.setStrokeCap(Paint.Cap.ROUND);
         star.setStrokeCap(Paint.Cap.ROUND);
         line.setStrokeCap(Paint.Cap.ROUND);
@@ -2101,6 +2109,15 @@ final class SkyView extends View {
 
     // ------------------------------------------------------------------ drawing
 
+    /** Quantise an animation step to whole display frames (60 Hz Google TV = 16.67 ms). */
+    private long pacedFrameMs(boolean busy) {
+        float vsync = 1000f / refreshHz;
+        long target = busy ? (motion == MOTION_LIVELY ? 33 : 40)
+                : (motion == MOTION_CALM ? 90 : 80);
+        long frames = Math.max(1, Math.round(target / vsync));
+        return Math.max(8, Math.round(frames * vsync));
+    }
+
     @Override protected void onDraw(Canvas c) {
         int w = getWidth();
         int h = getHeight();
@@ -2201,8 +2218,7 @@ final class SkyView extends View {
             boolean busy = px.length > 0 || hailX.length > 0 || leavesVisible
                     || flash > 0.01f || shootStart >= 0 || birdsStart >= 0
                     || smokeSprite != null;
-            long frame = busy ? (motion == MOTION_LIVELY ? 33 : 40)
-                    : (motion == MOTION_CALM ? 90 : 80);
+            long frame = pacedFrameMs(busy);
             long wait = frame - (SystemClock.uptimeMillis() - now);
             if (wait > 4) postInvalidateDelayed(wait);
             else postInvalidateOnAnimation();

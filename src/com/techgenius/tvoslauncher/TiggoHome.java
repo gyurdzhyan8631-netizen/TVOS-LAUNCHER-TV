@@ -155,6 +155,7 @@ final class TiggoHome extends FrameLayout {
     private final MainActivity host;
     private float k;
     private int side;
+    private boolean tvProfile;
     private LinearLayout appStrip;
     private final FrameLayout allAppsLayer;
     private final FrameLayout sheetLayer;
@@ -297,8 +298,9 @@ final class TiggoHome extends FrameLayout {
             w = host.getResources().getDisplayMetrics().widthPixels;
             h = host.getResources().getDisplayMetrics().heightPixels;
         }
+        this.tvProfile = isTelevision(host);
         this.k = Math.max(0.2f, Math.min(w / 1672f, h / 941f));
-        this.side = Math.round(w * 0.029f);
+        this.side = Math.round(w * (this.tvProfile ? 0.04f : 0.029f));
         this.oy = Math.max(0, (h - Math.round(941 * this.k)) / 2);
 
         setFocusable(true);
@@ -357,6 +359,19 @@ final class TiggoHome extends FrameLayout {
         if (!Weather.manual(host)) requestFix();
     }
 
+    private static boolean isTelevision(Context c) {
+        try {
+            PackageManager pm = c.getPackageManager();
+            if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                    || pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)) return true;
+            int mode = c.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_TYPE_MASK;
+            return mode == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void applyTint() {
         if (tintView == null) return;
         int[] t = TiggoTheme.tint(host);
@@ -368,7 +383,7 @@ final class TiggoHome extends FrameLayout {
         uiW = w;
         uiH = h;
         k = Math.max(0.2f, Math.min(w / 1672f, h / 941f));
-        side = Math.round(w * 0.029f);
+        side = Math.round(w * (tvProfile ? 0.04f : 0.029f));
         oy = Math.max(0, (h - Math.round(941 * k)) / 2);
         if (uiLayer != null) removeView(uiLayer);
         FrameLayout layer = new FrameLayout(host);
@@ -385,9 +400,14 @@ final class TiggoHome extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View logo = buildLogo();
-        layer.addView(logo, pos(m(1400), m(140), m(60), oy - m(2)));
+        int safeX = Math.max(m(60), side);
+        // On a TV the TCL logo is taller than the header row; lower the row just enough
+        // so the logo is never clipped by the top edge on a 16:9 panel.
+        int headerTop = tvProfile ? oy + m(38) : Math.max(0, oy - m(2));
+        layer.addView(logo, pos(m(1400), m(140), safeX, headerTop));
+        int topRightTop = tvProfile ? headerTop + m(43) : oy + m(24);
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, safeX, topRightTop));
         island = new DynamicIsland(host, m(100f) / 100f);
         FrameLayout.LayoutParams islandLp = new FrameLayout.LayoutParams(m(900), m(140),
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -4566,7 +4586,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             // Re-shoot the backdrop during the swipe, otherwise the widgets on the page that is
             // coming in keep a frozen print of the first page for a few seconds.
             long now = android.os.SystemClock.uptimeMillis();
-            if (now - lastGlassScroll > 140) {
+            if (now - lastGlassScroll > (tvProfile ? 260 : 140)) {
                 lastGlassScroll = now;
                 refreshGlass();
             }
